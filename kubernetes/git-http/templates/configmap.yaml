@@ -42,7 +42,7 @@ data:
     {{- else }}
     SetEnvIf Git-Protocol ".*" GIT_PROTOCOL=$0
     {{- end }}
-    ScriptAlias /git/ /usr/lib/git-core/git-http-backend/
+    ScriptAlias /git/ /usr/libexec/git-core/git-http-backend/
 
     <Location /git/>
         AuthType Basic
