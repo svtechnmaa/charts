@@ -224,16 +224,19 @@ master:
     ## would load them as .conf: duplicate objects) and never disappear by themselves: delete them
     ## by hand (election logs an ERROR with the paths). /opt/zones.d is shared, so both masters are
     ## blocked. After STARTUP_MAX_WAIT the leader starts icinga2 without zones.d (READY =
-    ## leader-no-content) and syncs no config; a follower without old config (new pod) then has
+    ## leader-no-content, the pod stays not Ready through master.readinessProbe until zones.d is
+    ## promoted) and syncs no config; a follower without old config (new pod) then has
     ## 0 Hosts too (READY = follower-no-content, set while zones.d is blocked). redisProbe accepts
     ## 0 Hosts in both cases (heartbeat still checked), so while the conflict files are there a
     ## Redis that loses icinga:host is not repaired by a restart on the follower.
     ## election.py reloads icinga2 on a role change (promote / demote) and, on the leader only, on
     ## request: the post-commit hook of /opt/zones.d (git commit by Rundeck / rebalance) writes
     ## /opt/zones.d/.reload-request "<epoch> <commit> <host>"; the leader waits until that commit
-    ## and its .conf files reached its node (Syncthing, RELOAD_SYNC_TIMEOUT 300, then reloads what
-    ## is on disk), the content is stable and valid, reloads + verifies, and writes
-    ## /opt/zones.d/.reload-result "<commit> ok|validate-failed|reload-failed <time> <pod> <detail>".
+    ## and its .conf files reached its node (Syncthing), the content is stable and valid, reloads +
+    ## verifies, and writes /opt/zones.d/.reload-result
+    ## "<commit> ok|validate-failed|reload-failed|sync-timeout <time> <pod> <detail>". sync-timeout:
+    ## the commit was not confirmed on the leader's node within RELOAD_SYNC_TIMEOUT (300 s); icinga2
+    ## keeps its running config and the request stays pending (reloaded if the commit arrives later).
     ## The follower and the satellites get the change through the Icinga2 config sync and restart
     ## themselves; nothing restarts them from outside (an external restart during that copy leaves
     ## api/zones half-copied, see README). Optional env: RELOAD_SYNC_TIMEOUT 300,

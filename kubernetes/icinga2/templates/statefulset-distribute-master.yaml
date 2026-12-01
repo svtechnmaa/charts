@@ -560,12 +560,25 @@ spec:
           {{- end }}
 
           {{- if .Values.master.readinessProbe.enabled }}
+          # Not Ready while the leader runs without zones.d (election READY = leader-no-content,
+          # after STARTUP_MAX_WAIT with zones.d blocked): it serves no monitoring config, and a
+          # rolling update must not go on. Startup/liveness accept that state (no restart loop);
+          # the election rewrites READY to "leader" once zones.d is promoted. Only the leader:
+          # follower-no-content is this node's view of /opt/zones.d, the follower may still run
+          # the config synced from a healthy leader. Leaving leader-no-content depends on the
+          # local /opt/zones.d only (master_zones.conf needs no peer), so OrderedReady cannot
+          # deadlock on it; cluster connections use icinga2-headless (publishNotReadyAddresses).
           readinessProbe:
             exec:
               command:
                 - bash
                 - -c
                 - |
+                  read -r role _ 2>/dev/null < "${ELECTION_READY_FILE:-/tmp/icinga2-election/ready}"
+                  if [[ "$role" == leader-no-content ]]; then
+                    echo "leader without zones.d (leader-no-content)"
+                    exit 1
+                  fi
                   curl -k -s -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" https://localhost:5665/v1
             initialDelaySeconds: {{ .Values.master.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.master.readinessProbe.periodSeconds }}

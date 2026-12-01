@@ -60,8 +60,12 @@ the other nodes restart themselves after they received the sync.
   restarts the masters. It writes `/opt/zones.d/.reload-request` (`<epoch> <commit> <host>`); the
   config master waits until that commit reached its node (Syncthing), validates, restarts itself,
   verifies the running hosts and writes `/opt/zones.d/.reload-result`
-  (`<commit> ok|validate-failed|reload-failed <time> <pod> <detail>`). Tools that need the result
-  read that file. See `master.election` in values.yaml.
+  (`<commit> ok|validate-failed|reload-failed|sync-timeout <time> <pod> <detail>`). Tools that need
+  the result read that file. See `master.election` in values.yaml. `sync-timeout`: the commit was
+  not confirmed on the config master's node within `RELOAD_SYNC_TIMEOUT` (300 s); icinga2 keeps its
+  running config (it never loads another revision in its place) and the request stays pending.
+- A config master started without zones.d (`leader-no-content`: zones.d blocked by Syncthing
+  conflict files or never stable for `STARTUP_MAX_WAIT`) is not Ready until zones.d is promoted.
 - Every master start rewrites the hook (only when its content differs) and adds `.reload-request*`
   and `.reload-result*` to `/opt/zones.d/.gitignore`, so a running cluster gets the new hook with
   the rollout of the master StatefulSet.

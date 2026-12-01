@@ -13,7 +13,8 @@ synced from it.
 - Reload on request (leader only): the post-commit hook (Rundeck, rebalance) only writes
   RELOAD_REQUEST_FILE ("<epoch> <commit> <host>") into the shared /opt/zones.d. The leader reloads
   once that commit and its files reached this node (Syncthing), the content is stable and valid,
-  and writes RELOAD_RESULT_FILE. The follower and the satellites are never restarted from outside
+  and writes RELOAD_RESULT_FILE. A commit not confirmed on this node within RELOAD_SYNC_TIMEOUT is
+  reported as sync-timeout and never reloaded in its place (the running config stays). The follower and the satellites are never restarted from outside
   for a config change: they get it through the Icinga2 config sync and restart themselves once the
   copy is complete (an external restart during that copy leaves api/zones half-copied).
 - READY_FILE: the entrypoint starts icinga2 once it exists; it holds the role (leader / follower, or
@@ -220,6 +221,7 @@ class State:
         self.pending_request = None     # request being processed
         self.pending_since = 0.0
         self.request_failures = 0
+        self.sync_timeout_reported = None   # request whose sync-timeout result was written
 
 
 STATE = State()
@@ -605,7 +607,7 @@ def mark_requests_loaded(detail):
     is on this node (zones_synced): then write its result, a Rundeck job may be waiting for it
     (the leader may have restarted while the request waited for Syncthing). Otherwise the promote
     loaded an older tree: keep the request, handle_reload_request reloads once the commit is here
-    (or after RELOAD_SYNC_TIMEOUT)."""
+    (after RELOAD_SYNC_TIMEOUT it reports sync-timeout and keeps waiting)."""
     STATE.pending_request = None
     STATE.request_failures = 0
     req = read_request()
@@ -702,9 +704,16 @@ def handle_reload_request(now):
         if now - STATE.pending_since < RELOAD_SYNC_TIMEOUT:
             log_throttled("request-sync", logging.INFO, f"Reload request waits for Syncthing: {why}", every=30)
             return
+        # Never load a revision that is not the requested one (a stalled Syncthing transfer may
+        # leave a valid but partial tree): keep the running config, report the timeout once and
+        # keep the request pending; it reloads if the commit arrives later, a new commit replaces it.
         log_throttled("request-sync-timeout", logging.ERROR,
                       f"Requested config not on this node after {RELOAD_SYNC_TIMEOUT}s ({why}); "
-                      "reloading what is on disk", every=300)
+                      "icinga2 NOT reloaded, keeps its running config", every=300)
+        if STATE.sync_timeout_reported != req:
+            STATE.sync_timeout_reported = req
+            write_result(req, "sync-timeout", why)
+        return
 
     ready, _, reason = check_content()
     if not ready:
