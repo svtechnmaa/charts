@@ -1,0 +1,58 @@
+global:
+  externalIP: "" # externalIP for CICD
+image:
+  registry: ghcr.io
+  repository: svtechnmaa/unified-api-gateway
+  tag: v1.0.0 # Routes (apisix.yaml) are built into the image: change routes by releasing a new tag
+  pullPolicy: IfNotPresent
+## Backend and Keycloak endpoints, passed to the gateway as environment variables.
+## Empty values are not set.
+config:
+  KEYCLOAK_URL: "" # e.g. http://keycloak:8080/realms/<realm>/protocol/openid-connect/token
+  KEYCLOAK_DISCOVERY_URL: "" # e.g. http://keycloak:8080/realms/<realm>/.well-known/uma2-configuration
+  CLIENT_ID: apisix
+  ELASTICSEARCH_URL: "" # e.g. https://master-es-http:9200
+  ARANGO_URL: "" # e.g. https://arangodb:8529
+  MAGE_URL: "" # e.g. http://mage:6789
+## Credentials, passed to the gateway as environment variables from a Secret.
+secret:
+  ## Create the Secret from secret.data. All four keys are then required.
+  ## Set create=false and existingSecret to use a Secret you provide with the same keys.
+  create: true
+  existingSecret: ""
+  data:
+    CLIENT_SECRET: "" # Keycloak client secret
+    ELASTIC_AUTH_TOKEN: "" # Basic auth token without the "Basic " prefix
+    ARANGO_AUTH_TOKEN: ""
+    MAGE_API_KEY: ""
+replicaCount: 2
+podAffinityPreset: ""
+podAntiAffinityPreset: soft
+nodeAffinityPreset:
+  ## Node affinity type
+  ## Allowed values: soft, hard
+  type: ""
+  ## Node label key to match
+  ## E.g.
+  ## key: "kubernetes.io/e2e-az-name"
+  ##
+  key: ""
+  ## Node label values to match
+  ## E.g.
+  ## values:
+  ##   - e2e-az1
+  ##   - e2e-az2
+  ##
+  values: []
+## Affinity for pod assignment
+## Note: podAffinityPreset, podAntiAffinityPreset, and  nodeAffinityPreset will be ignored when it's set
+##
+affinity: {}
+## Node labels for pod assignment
+nodeSelector: {}
+## Tolerations for pod assignment
+tolerations: []
+resources: {}
+service:
+  type: ClusterIP
+  port: 9080
