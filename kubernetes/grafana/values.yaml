@@ -232,6 +232,17 @@ grafanaConfig:
 gitsync:
   enabled: true
   mode: git # git or github
+  # One organization list is used by the selected mode for Git Sync,
+  # datasource snapshots and library panels.
+  organizations:
+    - org: "main"
+      write: true
+      branch: "main"
+      path: [nmaa, itim]
+    - org: "Development"
+      write: false
+      branch: "development"
+      path: [nmaa, itim]
   # Reference the git-http producer Secret; Grafana never copies its credentials.
   git:
     auth:
@@ -239,20 +250,9 @@ gitsync:
       usernameKey: username
       passwordKey: password
     url: "http://git-http:8080/git/grafana-entities.git"
-    organizations:
-      - org: "Main"
-        write: true
-        branch: "main"
-        path: [nmaa, itim]
-
 
   github:
     url: "https://github.com/svtechnmaa/grafana-entities"
-    organizations:
-      - org: "Main"
-        write: true
-        branch: "main"
-        path: [nmaa, itim]
 
   # Shared initial datasource credentials. Existing datasources are not updated.
   secureFiles:

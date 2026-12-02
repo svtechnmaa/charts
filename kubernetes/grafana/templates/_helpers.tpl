@@ -60,9 +60,14 @@ Build a stable environment variable name for datasource secure fields.
 {{- printf "GF_DS_%s_%s" $name $field -}}
 {{- end -}}
 {{- define "grafana.gitsyncMode" -}}
-{{- range $key := list "url" "organizations" "remote_branch" "forcePush" "gitHttp" "path" -}}
+{{- range $key := list "url" "remote_branch" "forcePush" "gitHttp" "path" -}}
 {{- if hasKey $.Values.gitsync $key -}}
-{{- fail (printf "gitsync.%s is retired; configure gitsync.mode and gitsync.<mode>.organizations instead" $key) -}}
+{{- fail (printf "gitsync.%s is retired; configure gitsync.mode and gitsync.organizations instead" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- range $mode := list "git" "github" -}}
+{{- if not (empty (index (index $.Values.gitsync $mode) "organizations")) -}}
+{{- fail (printf "gitsync.%s.organizations is retired; move it to gitsync.organizations and set the old key to null when reusing Helm values" $mode) -}}
 {{- end -}}
 {{- end -}}
 {{- $mode := required "gitsync.mode must be git or github" .Values.gitsync.mode -}}
@@ -71,19 +76,18 @@ Build a stable environment variable name for datasource secure fields.
 {{- end -}}
 
 {{- define "grafana.gitsyncOrganizationsJson" -}}
-{{- $mode := include "grafana.gitsyncMode" . -}}
-{{- $config := index .Values.gitsync $mode -}}
-{{- $orgs := default list $config.organizations -}}
-{{- if not $orgs -}}{{- fail (printf "gitsync.%s.organizations must contain at least one organization" $mode) -}}{{- end -}}
+{{- $_ := include "grafana.gitsyncMode" . -}}
+{{- $orgs := default list .Values.gitsync.organizations -}}
+{{- if not $orgs -}}{{- fail "gitsync.organizations must contain at least one organization" -}}{{- end -}}
 {{- $seen := dict -}}
 {{- range $org := $orgs -}}
-{{- $name := required (printf "gitsync.%s.organizations[].org is required" $mode) $org.org -}}
-{{- $_ := required (printf "gitsync.%s.organizations[%s].branch is required" $mode $name) $org.branch -}}
+{{- $name := required "gitsync.organizations[].org is required" $org.org -}}
+{{- $_ := required (printf "gitsync.organizations[%s].branch is required" $name) $org.branch -}}
 {{- if or (not (kindIs "slice" $org.path)) (empty $org.path) -}}
-{{- fail (printf "gitsync.%s.organizations[%s].path must be a nonempty list" $mode $name) -}}
+{{- fail (printf "gitsync.organizations[%s].path must be a nonempty list" $name) -}}
 {{- end -}}
 {{- $key := lower $name -}}
-{{- if hasKey $seen $key -}}{{- fail (printf "gitsync.%s has duplicate organization %s" $mode $name) -}}{{- end -}}
+{{- if hasKey $seen $key -}}{{- fail (printf "gitsync.organizations has duplicate organization %s" $name) -}}{{- end -}}
 {{- $_ := set $seen $key true -}}
 {{- end -}}
 {{- toJson $orgs -}}

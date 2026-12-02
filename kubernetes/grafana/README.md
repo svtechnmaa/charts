@@ -45,7 +45,7 @@ auth Secret created. Admin and DB keys must differ when both are stored in the m
 | `gitsync.git.url` | Destination Git URL in `git` mode. |
 | `gitsync.git.auth` | Existing git-http Secret and its username/password keys. |
 | `gitsync.github.url` | GitHub source URL; also used when a branch is missing on git-http. |
-| `gitsync.<mode>.organizations[]` | `org`, `branch`, `path[]`, and optional `write`. |
+| `gitsync.organizations[]` | Shared by the selected mode; each entry has `org`, `branch`, `path[]`, and optional `write`. |
 | `gitsync.secureFiles` | Shared initial datasource credentials, keyed by datasource name. |
 | `grafanaEntities.image` | Entities image; must contain `git` and `yq` v4. |
 | `grafanaConfig.auth` | Grafana admin username/password or existing Secret. |
@@ -68,20 +68,19 @@ Example:
 gitsync:
   enabled: true
   mode: git
+  organizations:
+    - org: Main
+      branch: main
+      path: [nmaa, itim]
+      write: true
   git:
     url: http://git-http:8080/git/grafana-entities.git
     auth:
       existingSecret: git-http-auth
       usernameKey: username
       passwordKey: password
-    organizations:
-      - org: Main
-        branch: main
-        path: [nmaa, itim]
-        write: true
   github:
     url: https://github.com/example/grafana-entities.git
-    organizations: []
   secureFiles:
     audit-config:
       user: example-user
@@ -129,9 +128,13 @@ match this value.
 
 1. In `git` mode, missing git-http `main` is seeded once from the entities image.
    Existing `main` is retained. A missing organization branch is fetched from
-   GitHub and pushed to git-http under the same name. A branch missing from both
-   sources fails the Job. GitHub mode fetches each branch directly and never
-   pushes to git-http. No branch is promoted to `main` or `upstream`.
+   GitHub and pushed to git-http under the same name. If GitHub is reachable but
+   confirms that branch is absent, the Job creates the branch from the entities
+   image's local `main` commit and logs the source SHA. The same fallback applies
+   when GitHub cannot be reached due to a network error; authentication, TLS, and
+   other source errors still fail the Job. GitHub mode requires the selected
+   branch to exist on GitHub and never pushes to git-http. No organization branch
+   is promoted to `main` or `upstream`.
 2. The entities initContainer exports the selected commit for each organization
    into a separate directory on a shared `emptyDir` volume, then converts its
    datasource YAML files to JSON with `yq` for the API worker.
@@ -153,23 +156,6 @@ Job logs this choice. If a different default already exists, the Job leaves it
 unchanged and logs the conflict. Without an explicit default, Grafana may
 select the first datasource created in a new organization. After processing
 each organization, the Job reads Grafana's API and logs its actual default.
-
-## Upgrade notes
-
-- For a fresh installation, set an admin username and database credentials.
-  An existing release can retain its values with `helm upgrade --reuse-values`.
-- The previous datasource Job published a ConfigMap containing `prune: true`.
-  Inventory provisioned datasources and plan their migration before upgrading
-  an existing Grafana installation to API-managed datasources. Removing that
-  provisioning file can delete those datasources.
-- The current `gitsync-init` skips Repository resources that already exist.
-  Changing an existing organization's branch or mode requires updating that
-  Repository separately until reconciliation is added.
-- Grafana no longer mounts a datasource ConfigMap. New organizations can be
-  initialized without a Grafana Deployment rollout when no other Deployment
-  fields change.
-- `helm template | kubectl apply` updates the datasource Secret but does not
-  rerun an existing Job. Apply the Secret first, then recreate only the Job.
 
 ## Renderer token
 

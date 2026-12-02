@@ -110,7 +110,8 @@ spec:
               log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
               askpass_file="$(mktemp)"
-              trap 'rm -f "$askpass_file"' EXIT
+              github_check_error="$(mktemp)"
+              trap 'rm -f "$askpass_file" "$github_check_error"' EXIT
               cat > "$askpass_file" <<'ASKPASS'
               #!/bin/sh
               case "$1" in
@@ -134,6 +135,13 @@ spec:
                 export GIT_USERNAME="$destination_user"
                 export GIT_TOKEN="$destination_token"
                 unset HTTPS_PROXY
+              }
+              github_network_unreachable() {
+                local status="$1"
+                if [ "$status" -eq 124 ]; then
+                  return 0
+                fi
+                grep -Eiq 'Could not resolve (host|proxy)|Failed to connect|Could not connect to server|Connection (timed out|refused|reset)|Operation timed out|Network is unreachable|No route to host|CONNECT tunnel failed, response (502|503|504)' "$github_check_error"
               }
 
               image_sha="$(git rev-parse HEAD)"
@@ -189,13 +197,27 @@ spec:
                       exit 1
                     fi
                     use_github
-                    log "Branch ${branch} for ${org} is missing on git-http; fetching from GitHub"
-                    if ! git ls-remote --exit-code --heads "$GITHUB_SOURCE_URL" "refs/heads/${branch}" >/dev/null 2>&1; then
-                      log "GitHub is unreachable or branch ${branch} for ${org} does not exist" >&2
-                      exit 1
+                    log "Branch ${branch} for ${org} is missing on git-http; checking GitHub"
+                    if timeout 30 git ls-remote --exit-code --heads "$GITHUB_SOURCE_URL" "refs/heads/${branch}" >/dev/null 2>"$github_check_error"; then
+                      git fetch --no-tags "$GITHUB_SOURCE_URL" "+refs/heads/${branch}:${ref}"
+                      source_sha="$(git rev-parse "${ref}^{commit}")"
+                      log "Using GitHub branch ${branch} for ${org} at ${source_sha}"
+                    else
+                      source_status=$?
+                      if [ "$source_status" -eq 2 ]; then
+                        log "GitHub branch ${branch} is absent; using image main for ${org}"
+                      elif github_network_unreachable "$source_status"; then
+                        log "GitHub is unreachable while checking ${branch} for ${org}; using image main"
+                      else
+                        log "Cannot check GitHub branch ${branch} for ${org} (git ls-remote exit ${source_status}); check authentication, TLS, or source configuration" >&2
+                        exit 1
+                      fi
+                      if ! source_sha="$(git rev-parse 'refs/heads/main^{commit}' 2>/dev/null)"; then
+                        log "Cannot create ${branch}: entities image has no local main branch" >&2
+                        exit 1
+                      fi
+                      log "Creating ${branch} on git-http from image main ${source_sha} for ${org}"
                     fi
-                    git fetch --no-tags "$GITHUB_SOURCE_URL" "+refs/heads/${branch}:${ref}"
-                    source_sha="$(git rev-parse "${ref}^{commit}")"
                     use_git_http
                     git push "$GITSYNC_URL" "${source_sha}:refs/heads/${branch}"
                     destination_sha="$(git ls-remote --heads "$GITSYNC_URL" "refs/heads/${branch}" |
