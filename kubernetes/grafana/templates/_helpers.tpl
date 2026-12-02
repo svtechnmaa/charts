@@ -17,17 +17,7 @@
 {{- tpl .Values.grafanaConfig.auth.existingSecretPasswordKey . | required "grafanaConfig.auth.existingSecretPasswordKey is required" -}}
 {{- end -}}
 
-{{- define "grafana.adminEnv" -}}
-- name: GF_SECURITY_ADMIN_USER
-  value: {{ include "grafana.adminUser" . | quote }}
-- name: GF_SECURITY_ADMIN_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ include "grafana.adminSecretName" . | quote }}
-      key: {{ include "grafana.adminSecretKey" . | quote }}
-{{- end -}}
-
-{{/* Local auth Secret remains chart-owned even when admin uses an external Secret. */}}
+{{/* Chart-managed credentials, including Git/CD keys, always use this Secret. */}}
 {{- define "grafana.managedAuthSecretName" -}}
 {{- printf "%s-admin" (include "common.names.fullname" . | trunc 57 | trimSuffix "-") -}}
 {{- end -}}
@@ -59,4 +49,71 @@
 
 {{- define "grafana.rendererTokenKey" -}}
 {{- tpl .Values.renderer.auth.existingSecretTokenKey . | required "renderer.auth.existingSecretTokenKey is required" -}}
+{{- end -}}
+
+{{/*
+Build a stable environment variable name for datasource secure fields.
+*/}}
+{{- define "grafana.datasourceEnvName" -}}
+{{- $name := regexReplaceAll "[^A-Z0-9_]" ((index . 0) | upper) "_" -}}
+{{- $field := regexReplaceAll "[^A-Z0-9_]" ((index . 1) | upper) "_" -}}
+{{- printf "GF_DS_%s_%s" $name $field -}}
+{{- end -}}
+{{- define "grafana.gitsyncMode" -}}
+{{- range $key := list "url" "remote_branch" "forcePush" "gitHttp" "path" -}}
+{{- if hasKey $.Values.gitsync $key -}}
+{{- fail (printf "gitsync.%s is retired; configure gitsync.mode and gitsync.organizations instead" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- range $mode := list "git" "github" -}}
+{{- if not (empty (index (index $.Values.gitsync $mode) "organizations")) -}}
+{{- fail (printf "gitsync.%s.organizations is retired; move it to gitsync.organizations and set the old key to null when reusing Helm values" $mode) -}}
+{{- end -}}
+{{- end -}}
+{{- $mode := required "gitsync.mode must be git or github" .Values.gitsync.mode -}}
+{{- if not (has $mode (list "git" "github")) -}}{{- fail "gitsync.mode must be git or github" -}}{{- end -}}
+{{- $mode -}}
+{{- end -}}
+
+{{- define "grafana.gitsyncOrganizationsJson" -}}
+{{- $_ := include "grafana.gitsyncMode" . -}}
+{{- $orgs := default list .Values.gitsync.organizations -}}
+{{- if not $orgs -}}{{- fail "gitsync.organizations must contain at least one organization" -}}{{- end -}}
+{{- $seen := dict -}}
+{{- range $org := $orgs -}}
+{{- $name := required "gitsync.organizations[].org is required" $org.org -}}
+{{- $_ := required (printf "gitsync.organizations[%s].branch is required" $name) $org.branch -}}
+{{- if or (not (kindIs "slice" $org.path)) (empty $org.path) -}}
+{{- fail (printf "gitsync.organizations[%s].path must be a nonempty list" $name) -}}
+{{- end -}}
+{{- $key := lower $name -}}
+{{- if hasKey $seen $key -}}{{- fail (printf "gitsync.organizations has duplicate organization %s" $name) -}}{{- end -}}
+{{- $_ := set $seen $key true -}}
+{{- end -}}
+{{- toJson $orgs -}}
+{{- end -}}
+
+{{- define "grafana.gitsyncUrl" -}}
+{{- $mode := include "grafana.gitsyncMode" . -}}
+{{- required (printf "gitsync.%s.url is required" $mode) (index .Values.gitsync $mode).url -}}
+{{- end -}}
+{{/* Destination credentials belong to git-http when that server is selected. */}}
+{{- define "grafana.gitAuthSecretName" -}}
+{{- if eq (include "grafana.gitsyncMode" .) "git" -}}
+{{- required "gitsync.git.auth.existingSecret is required for git mode" .Values.gitsync.git.auth.existingSecret -}}
+{{- else -}}
+{{- include "grafana.managedAuthSecretName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "grafana.gitAuthUsernameKey" -}}
+{{- if eq (include "grafana.gitsyncMode" .) "git" -}}
+{{- required "gitsync.git.auth.usernameKey is required" .Values.gitsync.git.auth.usernameKey -}}
+{{- else -}}signer_name{{- end -}}
+{{- end -}}
+
+{{- define "grafana.gitAuthPasswordKey" -}}
+{{- if eq (include "grafana.gitsyncMode" .) "git" -}}
+{{- required "gitsync.git.auth.passwordKey is required" .Values.gitsync.git.auth.passwordKey -}}
+{{- else -}}token{{- end -}}
 {{- end -}}
