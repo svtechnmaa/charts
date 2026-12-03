@@ -51,7 +51,7 @@ spec:
             if [ -d alembic ]; then
               reflex db migrate
             fi
-            reflex run --env prod
+            exec python production_server.py
         env:
           - name: TZ
             value: {{ include "common.timezone" ( dict "timezone" .Values.timezone "global" .Values.global) }}
