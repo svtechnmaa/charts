@@ -162,7 +162,9 @@ master:
   ## Enabled so that the OrderedReady rolling update waits for icinga2 to answer on :5665 before
   ## restarting the next master (the entrypoint now holds icinga2 until the election decides the
   ## role), and so that the "icinga2" Service, used by master-1 to fetch its certificate, only
-  ## points at a master whose API is up.
+  ## points at a master whose API is up. Masters only: the satellites use satellite.readinessProbe.
+  ## The "icinga2" Service then only has Ready masters as endpoints: a consumer that needs one
+  ## specific master should use the per-pod DNS <release>-icinga2-master-0.icinga2-headless.
   readinessProbe:
     enabled: true
     initialDelaySeconds: 30
@@ -190,12 +192,19 @@ master:
     startupProbe:
       periodSeconds: 10
       timeoutSeconds: 5
-      failureThreshold: 90   # 15 minutes
+      ## 15 minutes; the template raises it to (election.readyTimeoutSeconds + 300) /
+      ## periodSeconds when that is higher (102 with the defaults), so it always covers the election
+      failureThreshold: 90
 
   ## PodDisruptionBudget: a node drain must not take both masters down at once
   pdb:
     enabled: true
     maxUnavailable: 1
+    ## Rendered on Kubernetes >= 1.27 only. AlwaysAllow: a master that is not Ready (e.g. master-0
+    ## in leader-no-content, master-1 not created yet by OrderedReady) can still be evicted by a
+    ## node drain; with the default IfHealthyBudget the PDB would block it (desiredHealthy 1 >
+    ## currentHealthy 0). Empty = do not render the field.
+    unhealthyPodEvictionPolicy: AlwaysAllow
 
   ## Custom Liveness probe
   customLivenessProbe: {}
@@ -206,9 +215,10 @@ master:
   ## Config-master election (files/scripts/election.py, ConfigMap "election")
   election:
     ## The entrypoint starts icinga2 only after election.py has decided the role.
-    ## Must cover INITIAL_DECISION_TIMEOUT (45s) or STARTUP_MAX_WAIT (300s, leader waiting for
-    ## zones.d content) plus one `icinga2 daemon --validate`. On timeout the container exits 1.
-    readyTimeoutSeconds: 600
+    ## Must cover INITIAL_DECISION_TIMEOUT (45s) + STARTUP_MAX_WAIT (300s, leader waiting for
+    ## zones.d content) + one `icinga2 daemon --validate` (VALIDATE_TIMEOUT 300s) + margin.
+    ## On timeout the container exits 1.
+    readyTimeoutSeconds: 720
     ## Extra env for election.py, all optional (defaults in the script):
     ## LEASE_DURATION 30, RENEW_DEADLINE 20, RETRY_PERIOD 5, FENCE_AFTER 25 (LEASE_DURATION -
     ## RETRY_PERIOD), RECONCILE_INTERVAL 10, CONTENT_STABLE_SECONDS 15, STARTUP_MAX_WAIT 300,
@@ -220,35 +230,50 @@ master:
     ## for longer than that means a demote reload, then a promote reload once the lease is back
     ## (the leader runs without zones.d meanwhile). FENCE_AFTER >= LEASE_DURATION lets both
     ## masters have zones.d during that window (logged as WARNING at startup).
-    ## Syncthing conflict files (*.sync-conflict-*) in /opt/zones.d block every promote (icinga2
-    ## would load them as .conf: duplicate objects) and never disappear by themselves: delete them
-    ## by hand (election logs an ERROR with the paths). /opt/zones.d is shared, so both masters are
-    ## blocked. After STARTUP_MAX_WAIT the leader starts icinga2 without zones.d (READY =
+    ## Syncthing conflict copies of a config file (*.sync-conflict-*.conf, not hidden) in
+    ## /opt/zones.d block every promote (icinga2 would load them as .conf: duplicate objects) and
+    ## never disappear by themselves: delete them by hand (election logs an ERROR with the paths).
+    ## /opt/zones.d is shared, so both masters are blocked. Other conflict copies (e.g. of the
+    ## hidden .reload-request) do not block, they are only logged as a WARNING: delete them too.
+    ## After STARTUP_MAX_WAIT the leader starts icinga2 without zones.d (READY =
     ## leader-no-content, the pod stays not Ready through master.readinessProbe until zones.d is
     ## promoted) and syncs no config; a follower without old config (new pod) then has
     ## 0 Hosts too (READY = follower-no-content, set while zones.d is blocked). redisProbe accepts
     ## 0 Hosts in both cases (heartbeat still checked), so while the conflict files are there a
     ## Redis that loses icinga:host is not repaired by a restart on the follower.
+    ## leader-no-content also covers a config that does not validate when the pod starts: icinga2
+    ## starts without zones.d (not Ready, no restart loop) and the promote is retried with backoff
+    ## until a valid commit is on the node.
     ## election.py reloads icinga2 on a role change (promote / demote) and, on the leader only, on
     ## request: the post-commit hook of /opt/zones.d (git commit by Rundeck / rebalance) writes
     ## /opt/zones.d/.reload-request "<epoch> <commit> <host>"; the leader waits until that commit
     ## and its .conf files reached its node (Syncthing), the content is stable and valid, reloads +
     ## verifies, and writes /opt/zones.d/.reload-result
-    ## "<commit> ok|validate-failed|reload-failed|sync-timeout <time> <pod> <detail>". sync-timeout:
+    ## "<commit> ok|validate-failed|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>".
+    ## ok: the leader reloaded and was verified (program_start changed, host count); the follower and
+    ## the satellites are NOT checked (detail says "verified on leader only"). validate-failed: the
+    ## request stays pending and is validated again only when the content on disk changes.
+    ## reload-retrying n/RELOAD_MAX_FAILURES: interim, one per unverified reload, the request is
+    ## still retried (not final); reload-failed is final. sync-timeout:
     ## the commit was not confirmed on the leader's node within RELOAD_SYNC_TIMEOUT (300 s); icinga2
     ## keeps its running config and the request stays pending (reloaded if the commit arrives later).
+    ## A requested reload waits until RELOAD_MIN_INTERVAL (120 s) has passed since the last verified
+    ## reload, so that the follower / satellites are not restarted while they copy the previous sync.
     ## The follower and the satellites get the change through the Icinga2 config sync and restart
     ## themselves; nothing restarts them from outside (an external restart during that copy leaves
     ## api/zones half-copied, see README). Optional env: RELOAD_SYNC_TIMEOUT 300,
-    ## RELOAD_MAX_FAILURES 3, GIT_TIMEOUT 60, RELOAD_REQUEST_FILE, RELOAD_RESULT_FILE.
+    ## RELOAD_MAX_FAILURES 3, RELOAD_MIN_INTERVAL 120, GIT_TIMEOUT 60, RELOAD_REQUEST_FILE,
+    ## RELOAD_RESULT_FILE.
     env: {}
     ## Restart the icinga2 container when the election reconcile loop (hung) stops writing its
     ## heartbeat. Also part of master.livenessProbe; not used with master.customLivenessProbe.
-    ## One reconcile pass may legitimately block for VALIDATE_TIMEOUT + RELOAD_VERIFY_TIMEOUT
-    ## (~480s), so keep maxHeartbeatAgeSeconds above that (fencing runs on its own thread).
+    ## One reconcile pass may legitimately block for ~840s (zones_synced up to 4 git calls x 60 +
+    ## validate 300 + restart call 60 + verify 180 + host count 60; the promote pass runs the same
+    ## git calls in mark_requests_loaded instead), so keep maxHeartbeatAgeSeconds at least 2
+    ## minutes above that (fencing runs on its own thread).
     livenessProbe:
       enabled: true
-      maxHeartbeatAgeSeconds: 900
+      maxHeartbeatAgeSeconds: 1080
       initialDelaySeconds: 60
       periodSeconds: 30
       timeoutSeconds: 10
@@ -418,9 +443,24 @@ satellite:
   ## is removed. icinga2 is reloaded only when neither this satellite nor a master started less
   ## than reloadQuietSeconds ago (a master may be syncing config to it: an external restart during
   ## that copy leaves api/zones half-copied).
+  ## A master that does not answer counts as not quiet; a reload postponed for
+  ## reloadMaxPostponeSeconds is done anyway (WARNING), so a master that is down for good does not
+  ## block it for ever.
   zoneWatcher:
     removeAfterSeconds: 300
     reloadQuietSeconds: 60
+    reloadMaxPostponeSeconds: 600
+  ## Readiness probe of the satellites (separate from master.readinessProbe). Default false: a
+  ## satellite that is not Ready leaves the DNS of icinga2-satellite-headless (unless
+  ## headlessService.publishNotReadyAddresses), which changes the zone watcher / rebalance
+  ## behaviour; this is how satellites behaved before the master probe was enabled.
+  readinessProbe:
+    enabled: false
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    timeoutSeconds: 10
+    successThreshold: 1
+    failureThreshold: 6
   affinity:
     podAntiAffinity:
       requiredDuringSchedulingIgnoredDuringExecution:

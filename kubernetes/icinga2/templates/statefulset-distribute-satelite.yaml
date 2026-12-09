@@ -178,7 +178,7 @@ spec:
               exit 1
             fi
             url="https://localhost:5665/v1/actions/restart-process?pretty=1"
-            curl -k -s -S -i -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"
+            curl -k -s -S -i -u "\${ICINGA2_API_USER}:\${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"  # gitleaks:allow
             EOF
 
             # Add script to reload satellite
@@ -193,7 +193,7 @@ spec:
             do
             satellite_index=\$(echo "\$SATELLITE" | cut -d'.' -f1  | awk -F'-' '{print \$NF}')
             url="https://${SATELLITE_NAME_ORIGIN}-\${satellite_index}.icinga2-satellite-headless.${NAMESPACE}:5665/v1/actions/restart-process?pretty=1"
-            curl -k -s -S -i -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"
+            curl -k -s -S -i -u "\${ICINGA2_API_USER}:\${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"  # gitleaks:allow
             done
             EOF
 
@@ -271,19 +271,19 @@ spec:
           livenessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.master.customLivenessProbe "context" $) | nindent 12 }}
           {{- end }}
 
-          {{- if .Values.master.readinessProbe.enabled }}
+          {{- if .Values.satellite.readinessProbe.enabled }}
           readinessProbe:
             exec:
               command:
                 - bash
                 - -c
                 - |
-                  curl -k -s -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" https://localhost:5665/v1
-            initialDelaySeconds: {{ .Values.master.readinessProbe.initialDelaySeconds }}
-            periodSeconds: {{ .Values.master.readinessProbe.periodSeconds }}
-            timeoutSeconds: {{ .Values.master.readinessProbe.timeoutSeconds }}
-            successThreshold: {{ .Values.master.readinessProbe.successThreshold }}
-            failureThreshold: {{ .Values.master.readinessProbe.failureThreshold }}
+                  curl -k -s -f -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" https://localhost:5665/v1 -o /dev/null
+            initialDelaySeconds: {{ .Values.satellite.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.satellite.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.satellite.readinessProbe.timeoutSeconds }}
+            successThreshold: {{ .Values.satellite.readinessProbe.successThreshold }}
+            failureThreshold: {{ .Values.satellite.readinessProbe.failureThreshold }}
           {{- else if .Values.master.customReadinessProbe }}
           readinessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.master.customReadinessProbe "context" $) | nindent 12 }}
           {{- end }}
@@ -345,8 +345,10 @@ spec:
             #   ZONE_MEMBER_REMOVE_AFTER seconds (scale down), not while it restarts (a restart
             #   that leaves DNS, publishNotReadyAddresses false, is shorter than that).
             # Reload guard: never restart icinga2 while a master may be syncing config to it (this
-            # pod or a master started less than RELOAD_QUIET_SECONDS ago). An external restart
-            # during that copy leaves api/zones half-copied and Icinga2 never repairs it.
+            # pod or a master started less than RELOAD_QUIET_SECONDS ago, or a master not
+            # answering). An external restart during that copy leaves api/zones half-copied and
+            # Icinga2 never repairs it. A reload postponed for GUARD_MAX_POSTPONE seconds is done
+            # anyway (WARNING), so a master that is down for good does not block it for ever.
             POD_INDEX=${POD_NAME##*-}
             ZONE_INDEX=$((POD_INDEX/2))
             SATELLITE_ZONE_NAME="${ZONE}-${ZONE_INDEX}"
@@ -361,8 +363,13 @@ spec:
             done
             REMOVE_AFTER=${ZONE_MEMBER_REMOVE_AFTER:-300}
             QUIET=${RELOAD_QUIET_SECONDS:-60}
+            MAX_POSTPONE=${GUARD_MAX_POSTPONE:-600}
+            # Basic auth as a header, not user:password@ in the URL (a / ? # @ in the password
+            # breaks the URL and the credentials would show up in it). The API certificates are
+            # not verified: this sidecar has no CA mounted and localhost cannot match the CN.
+            AUTH_HEADER="Authorization: Basic $(printf '%s:%s' "$ICINGA2_API_USER" "$ICINGA2_API_PASSWORD" | base64 | tr -d '\n')"
 
-            log "Watching zone ${SATELLITE_ZONE_NAME} (members: ${PEER0}, ${PEER1}; remove after ${REMOVE_AFTER}s; reload quiet ${QUIET}s; masters:${MASTER_HOSTS})"
+            log "Watching zone ${SATELLITE_ZONE_NAME} (members: ${PEER0}, ${PEER1}; remove after ${REMOVE_AFTER}s; reload quiet ${QUIET}s, max postponed ${MAX_POSTPONE}s; masters:${MASTER_HOSTS})"
 
             pod_exists() {
               [[ "$1" == "$POD_NAME" ]] || getent hosts "$1.${SAT_DOMAIN}" > /dev/null 2>&1
@@ -376,30 +383,42 @@ spec:
             # Seconds since program_start of the icinga2 at $1, fails if its API does not answer
             uptime_of() {
               local start
-              start=$(wget -q -T 10 -O - --no-check-certificate --header='Accept: application/json' \
-                "https://${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}@$1:5665/v1/status/IcingaApplication" 2>/dev/null \
+              start=$(wget -q -T 5 -O - --no-check-certificate --header='Accept: application/json' \
+                --header="$AUTH_HEADER" \
+                "https://$1:5665/v1/status/IcingaApplication" 2>/dev/null \
                 | grep -oE '"program_start":[0-9.]+' | cut -d: -f2)
               [[ -n "$start" ]] || return 1
               echo $(( $(date +%s) - ${start%.*} ))
             }
 
-            # True when no master can be sending config to this satellite right now
+            # True when no master can be sending config to this satellite right now. A master that
+            # does not answer is NOT quiet (it may be restarting and about to sync): the caller
+            # caps the postponement (GUARD_MAX_POSTPONE), so a master that is down for good does
+            # not block the reload for ever. Masters first, this satellite last: the answer that
+            # decides is the freshest one when the restart follows.
             sync_quiet() {
               local up host
-              if ! up=$(uptime_of localhost); then GUARD="local icinga2 API not answering"; return 1; fi
-              if [[ $up -lt $QUIET ]]; then GUARD="local icinga2 started ${up}s ago"; return 1; fi
               for host in $MASTER_HOSTS; do
-                up=$(uptime_of "$host") || continue      # unreachable master: syncs nothing
+                if ! up=$(uptime_of "$host"); then GUARD="${host%%.*} not answering"; return 1; fi
                 if [[ $up -lt $QUIET ]]; then GUARD="${host%%.*} started ${up}s ago"; return 1; fi
               done
+              if ! up=$(uptime_of localhost); then GUARD="local icinga2 API not answering"; return 1; fi
+              if [[ $up -lt $QUIET ]]; then GUARD="local icinga2 started ${up}s ago"; return 1; fi
               return 0
             }
 
+            # $1 = force: skip the guard (postponed longer than MAX_POSTPONE)
             reload_icinga2() {
+              # Checked again right before the restart: a master may have restarted while the
+              # caller's check ran.
+              if [[ "${1:-}" != "force" ]] && ! sync_quiet; then
+                log "Reload postponed at the last check: ${GUARD}"
+                return 1
+              fi
               log "Reloading local icinga2 to pick up ${CONF_FILE} changes"
               if wget -q -T 60 -O /dev/null --no-check-certificate \
-                  --header='Accept: application/json' --post-data='' \
-                  "https://${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}@localhost:5665/v1/actions/restart-process"; then
+                  --header='Accept: application/json' --header="$AUTH_HEADER" --post-data='' \
+                  "https://localhost:5665/v1/actions/restart-process"; then
                 log "icinga2 restart-process request sent successfully"
                 return 0
               fi
@@ -407,10 +426,27 @@ spec:
               return 1
             }
 
+            # Own name in DNS: when it does not resolve, a peer missing from DNS says nothing about
+            # the peer (DNS / CoreDNS outage), so the zone members are left alone for this pass.
+            own_resolves() {
+              getent hosts "${POD_NAME}.${SAT_DOMAIN}" > /dev/null 2>&1
+            }
+
             declare -A MISSING_SINCE=()
             RELOAD_PENDING=0
+            POSTPONED_SINCE=0
             while true; do
               now=$(date +%s)
+              if ! own_resolves; then
+                log "WARNING: ${POD_NAME}.${SAT_DOMAIN} does not resolve (DNS outage? pod not Ready?), zone members left unchanged"
+                # Restart the "gone for REMOVE_AFTER" clocks: the outage time says nothing about the
+                # peers, none may be removed on the first pass after DNS recovers. A pending reload
+                # is not lost (RELOAD_PENDING stays set); it waits for DNS like the rest, since the
+                # guard reaches the masters by name.
+                MISSING_SINCE=()
+                sleep 30
+                continue
+              fi
               members="$(conf_members)"
               for peer in $(printf '%s\n' "$PEER0" "$PEER1" | sort -u); do
                 if pod_exists "$peer"; then
@@ -436,8 +472,12 @@ spec:
 
               if [[ $RELOAD_PENDING -eq 1 ]]; then
                 GUARD=""
+                [[ $POSTPONED_SINCE -gt 0 ]] || POSTPONED_SINCE=$now
                 if sync_quiet; then
-                  if reload_icinga2; then RELOAD_PENDING=0; fi
+                  if reload_icinga2; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
+                elif [[ $(( $(date +%s) - POSTPONED_SINCE )) -ge $MAX_POSTPONE ]]; then
+                  log "WARNING: reload postponed for over ${MAX_POSTPONE}s (${GUARD}), reloading anyway"
+                  if reload_icinga2 force; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
                 else
                   log "Reload postponed: ${GUARD} (a master may be syncing config to this satellite)"
                   sleep 5
@@ -461,6 +501,8 @@ spec:
             value: {{ .Values.satellite.zoneWatcher.removeAfterSeconds | quote }}
           - name: RELOAD_QUIET_SECONDS
             value: {{ .Values.satellite.zoneWatcher.reloadQuietSeconds | quote }}
+          - name: GUARD_MAX_POSTPONE
+            value: {{ .Values.satellite.zoneWatcher.reloadMaxPostponeSeconds | quote }}
           - name: POD_NAME
             valueFrom:
               fieldRef:

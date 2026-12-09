@@ -14,15 +14,19 @@ synced from it.
   RELOAD_REQUEST_FILE ("<epoch> <commit> <host>") into the shared /opt/zones.d. The leader reloads
   once that commit and its files reached this node (Syncthing), the content is stable and valid,
   and writes RELOAD_RESULT_FILE. A commit not confirmed on this node within RELOAD_SYNC_TIMEOUT is
-  reported as sync-timeout and never reloaded in its place (the running config stays). The follower and the satellites are never restarted from outside
-  for a config change: they get it through the Icinga2 config sync and restart themselves once the
-  copy is complete (an external restart during that copy leaves api/zones half-copied).
+  reported as sync-timeout and never reloaded in its place (the running config stays). Result "ok"
+  means the leader reloaded and was verified (program_start changed, host count); the follower and
+  the satellites are not checked. Reloads are at least RELOAD_MIN_INTERVAL apart. The follower and
+  the satellites are never restarted from outside for a config change: they get it through the
+  Icinga2 config sync and restart themselves once the copy is complete (an external restart during
+  that copy leaves api/zones half-copied).
 - READY_FILE: the entrypoint starts icinga2 once it exists; it holds the role (leader / follower, or
   *-no-content while zones.d is blocked, read by redis-check.sh). HEARTBEAT_FILE: liveness.
 """
 import datetime
 import glob
 import hashlib
+import json
 import logging
 import os
 import re
@@ -88,6 +92,13 @@ class LeaseLock:
             )
             return True, record
         except ApiException as e:
+            # The lib does json.loads(e.body)['code'] on what we return: a proxy / API server error
+            # page (HTML, empty body, no "code") would raise there and crash its loop. A real API
+            # error (e.g. 404 "not found") must reach the lib unchanged, it creates the lease then.
+            try:
+                json.loads(e.body)['code']
+            except (TypeError, ValueError, KeyError):
+                return False, _lock_error(e)
             return False, e
         except Exception as e:
             # Timeout / connection error (urllib3): the leaderelection lib only handles an
@@ -192,11 +203,17 @@ VALIDATE_TIMEOUT         = _env_int("VALIDATE_TIMEOUT", 300)
 # Reload on request (written by the post-commit hook, see the module docstring)
 RELOAD_REQUEST_FILE = os.environ.get("RELOAD_REQUEST_FILE", os.path.join(OPT_ZONES, ".reload-request"))
 RELOAD_RESULT_FILE  = os.environ.get("RELOAD_RESULT_FILE", os.path.join(OPT_ZONES, ".reload-result"))
-# How long to wait for the requested commit and its files to reach this node before reloading
-# whatever is on disk (logged as ERROR).
+# How long to wait for the requested commit and its files to reach this node. After that the
+# request is reported once as sync-timeout (ERROR), icinga2 keeps its running config and the
+# request stays pending.
 RELOAD_SYNC_TIMEOUT = _env_int("RELOAD_SYNC_TIMEOUT", 300)
-# Unverified reloads of one request before giving up on it (result "reload-failed").
+# Unverified reloads of one request before giving up on it (result "reload-failed"); every earlier
+# unverified attempt writes the interim result "reload-retrying n/RELOAD_MAX_FAILURES".
 RELOAD_MAX_FAILURES = _env_int("RELOAD_MAX_FAILURES", 3)
+# Minimum gap after a verified reload before the next requested one is handled. A second reload
+# while the follower / satellites still copy the first config sync restarts them in the middle of
+# it. Keep it well below RELOAD_SYNC_TIMEOUT (the sync timeout counts from the request).
+RELOAD_MIN_INTERVAL = _env_int("RELOAD_MIN_INTERVAL", 120)
 GIT_TIMEOUT         = _env_int("GIT_TIMEOUT", 60)
 
 
@@ -222,6 +239,9 @@ class State:
         self.pending_since = 0.0
         self.request_failures = 0
         self.sync_timeout_reported = None   # request whose sync-timeout result was written
+        self.last_reload_at = None      # monotonic time of the last verified reload (promote or request)
+        self.loaded_commit = None       # last commit confirmed as loaded by a requested reload
+        self.validate_failed = None     # (request, content hash) whose validate-failed was reported
 
 
 STATE = State()
@@ -288,10 +308,13 @@ def write_ready(role):
 # ---------------------------------------------------------------------------
 SYNCTHING_TMP = re.compile(r"^(\.syncthing\..*\.tmp|~syncthing~.*\.tmp)$")
 SYNC_CONFLICT = re.compile(r"\.sync-conflict-")
+CONFLICT_PROBLEM = "Syncthing conflict file present"
 
 
 def scan_content():
-    """Return (list of .conf files, list of problems)."""
+    """Return (list of .conf files, list of problems). Only a conflict copy that Icinga2 would load
+    (non-hidden *.conf) is a problem; any other one (e.g. of the hidden .reload-request) is only
+    logged."""
     files, problems = [], []
     if not os.path.isdir(OPT_ZONES):
         return files, [f"{OPT_ZONES} does not exist"]
@@ -303,7 +326,12 @@ def scan_content():
             if SYNCTHING_TMP.match(n):
                 problems.append(f"Syncthing temp file present: {p}")
             elif SYNC_CONFLICT.search(n):
-                problems.append(f"Syncthing conflict file present: {p}")
+                if n.endswith(".conf") and not n.startswith("."):
+                    problems.append(f"{CONFLICT_PROBLEM}: {p}")
+                else:
+                    log_throttled(f"conflict-ignored:{p}", logging.WARNING,
+                                  f"Syncthing conflict copy ignored (not loaded by Icinga2), "
+                                  f"delete it: {p}", every=3600)
             elif n.endswith(".conf") and not n.startswith("."):
                 files.append(p)
     return files, problems
@@ -352,7 +380,7 @@ def check_content():
     if problems:
         # Conflict files first: they never go away by themselves (the caller logs them as ERROR),
         # temp files do.
-        problems.sort(key=lambda p: "conflict" not in p)
+        problems.sort(key=lambda p: not p.startswith(CONFLICT_PROBLEM))
         more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
         return False, None, "; ".join(problems[:3]) + more
     if not files:
@@ -372,13 +400,13 @@ def check_content():
 
 def content_blocked():
     """True when the shared /opt/zones.d cannot be promoted for a long time: Syncthing conflict
-    files, no .conf file, or the CONTENT_READY_MARKER missing (temp files are transient and not
+    copies of a .conf file, no .conf file, or the CONTENT_READY_MARKER missing (temp files are transient and not
     counted). The leader then ends up as leader-no-content and syncs no config, so a follower
     that has none (new pod) stays at 0 Hosts as well: restarting it would not help."""
     if CONTENT_READY_MARKER and not os.path.exists(CONTENT_READY_MARKER):
         return True
     files, problems = scan_content()
-    return not files or any(SYNC_CONFLICT.search(p) for p in problems)
+    return not files or any(p.startswith(CONFLICT_PROBLEM) for p in problems)
 
 
 def follower_ready_role():
@@ -394,7 +422,8 @@ HOSTS_RE = re.compile(r"Instantiated (\d+) Hosts?\.")
 
 
 def validate_config():
-    """Return (ok, expected_hosts, output_tail)."""
+    """Return (ok, expected_hosts, output): the full output on failure (validate_detail picks the
+    critical/config lines from it, callers truncate it for the log)."""
     try:
         r = subprocess.run(["icinga2", "daemon", "--validate"],
                            capture_output=True, text=True, timeout=VALIDATE_TIMEOUT)
@@ -404,7 +433,7 @@ def validate_config():
         return False, None, f"cannot run icinga2 daemon --validate: {e}"
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0:
-        return False, None, out[-4000:]
+        return False, None, out
     m = HOSTS_RE.findall(out)
     return True, (int(m[-1]) if m else 0), ""
 
@@ -524,7 +553,7 @@ def reconcile_leader(now):
     # symlink went missing (fenced then re-confirmed: icinga2 may have restarted without zones.d).
     ready, _, reason = check_content()
     if not ready:
-        if "Syncthing conflict file" in reason:
+        if CONFLICT_PROBLEM in reason:
             # Never goes away by itself (unlike Syncthing temp files) and blocks every promote.
             # /opt/zones.d is shared: the other master sees the same files.
             log_throttled("conflict", logging.ERROR,
@@ -560,10 +589,19 @@ def reconcile_leader(now):
         if not STATE.ready_written or (created and STATE.applied_role != "leader"):
             with FS_LOCK:
                 remove_symlink()
-        note_failure(f"Config validation FAILED (running process keeps old config):\n{out}")
+        note_failure(f"Config validation FAILED (running process keeps old config):\n{out[-4000:]}")
+        if not STATE.ready_written:
+            # Without READY the entrypoint exits after ELECTION_READY_TIMEOUT and restarts into the
+            # same invalid HEAD (and OrderedReady never creates the other master). Start icinga2
+            # without zones.d instead (the symlink is gone): not Ready, no restart loop. The next
+            # passes retry the promote with the backoff above and reload once a valid commit is here.
+            log.error("Config invalid at start: starting icinga2 without zones.d "
+                      "(leader-no-content); promote retried with backoff")
+            write_ready("leader-no-content")
         return
     log.info(f"Config validation OK (expected hosts={expected})")
 
+    started = False
     with FS_LOCK:
         if STATE.desired_role != "leader" or not symlink_ok():
             # Fenced during validate (symlink removed), maybe re-confirmed since: never reload or
@@ -576,12 +614,20 @@ def reconcile_leader(now):
             STATE.applied_role = "leader"
             note_success()
             write_ready("leader")
-            mark_requests_loaded(f"loaded on start as leader, expected hosts={expected}")
-            return
+            started = True
+    if started:
+        # Outside FS_LOCK: it runs git (up to GIT_TIMEOUT per call) and the fence needs the lock.
+        mark_requests_loaded(f"loaded on start as leader, expected hosts={expected}")
+        return
 
+    # restart-process may have been accepted even if the verification fails: the running process
+    # may then use zones.d. Not "follower" any more, so that a demote still reloads
+    # (reconcile_follower sees transitioning) and the promote is retried.
+    STATE.applied_role = "unknown"
     ok, msg = reload_and_verify(expected)
     if ok:
         STATE.applied_role = "leader"
+        STATE.last_reload_at = time.monotonic()
         note_success()
         write_ready("leader")   # replaces leader-no-content / follower
         mark_requests_loaded(f"loaded on promote, {msg}")
@@ -593,6 +639,11 @@ def reconcile_leader(now):
 # ---------------------------------------------------------------------------
 # Reload on request (leader only)
 # ---------------------------------------------------------------------------
+# Detail suffix of an "ok" result: the verification (program_start changed, host count) runs on the
+# leader only; the follower and the satellites restart themselves after the config sync.
+OK_SCOPE = "verified on leader only"
+
+
 def read_request():
     """Content of RELOAD_REQUEST_FILE ("<epoch> <commit> <host>"), or None."""
     try:
@@ -619,8 +670,10 @@ def mark_requests_loaded(detail):
         log.info(f"Promote loaded zones.d before the requested commit, request kept: {why}")
         return
     STATE.handled_request = req
+    if commit and commit != "unknown":
+        STATE.loaded_commit = commit
     if read_result()[:2] != [commit, "ok"]:
-        write_result(req, "ok", detail)
+        write_result(req, "ok", f"{detail}; {OK_SCOPE}")
 
 
 def read_result():
@@ -659,14 +712,39 @@ def _git(*args):
     return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip()
 
 
+def write_result_as_leader(req, status, detail):
+    """write_result only while this node still holds the lease and zones.d: a result from a fenced
+    node would describe a reload that the new leader may already have superseded. True if written."""
+    with FS_LOCK:
+        if STATE.desired_role != "leader" or not symlink_ok():
+            log.warning(f"Lease lost: result '{status}' not written")
+            return False
+        write_result(req, status, detail)
+    return True
+
+
+def _name_status(args):
+    """(rc, [(status, path), ...]) of a `git diff` / `git diff-tree` run with -z --name-status."""
+    rc, out = _git(*args)
+    if rc != 0:
+        return rc, out
+    tokens = [t for t in out.split("\0") if t]
+    return 0, list(zip(tokens[0::2], tokens[1::2]))
+
+
 def zones_synced(commit):
     """(True, why) once the requested commit and the .conf files it changed are on this node:
     Syncthing may deliver the request file, .git and the config files in any order.
 
-    Only the files of that commit are compared, not the whole tree: master_zones.conf is rewritten
-    by the master pods themselves on start (older charts also edited it on preStop) and
+    Only the files changed by the commit are compared, not the whole tree: master_zones.conf is
+    rewritten by the master pods themselves on start (older charts also edited it on preStop) and
     config-ui commits single paths, so other tracked files may differ from HEAD for a long time
-    and must not hold the reload for RELOAD_SYNC_TIMEOUT."""
+    and must not hold the reload for RELOAD_SYNC_TIMEOUT.
+
+    "Changed" = since the last commit this leader loaded (STATE.loaded_commit) when that is an
+    ancestor, else only the requested commit: an earlier commit that was never loaded (C1, then C2)
+    has its files checked too. A file deleted by the commit must also be gone from disk: a deleted
+    path is untracked, `git status --untracked-files=no` would not show it while it is still there."""
     if not commit or commit == "unknown":
         return True, "no commit in the request"
     rc, head = _git("rev-parse", "HEAD")
@@ -674,18 +752,38 @@ def zones_synced(commit):
         return False, f"git rev-parse failed: {head}"
     if head != commit:
         return False, f"HEAD {head[:12]} is not the requested commit {commit[:12]} yet"
-    rc, files = _git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", commit)
+    base = STATE.loaded_commit
+    if base and base != commit and _git("merge-base", "--is-ancestor", base, commit)[0] == 0:
+        rc, changes = _name_status(["diff", "--name-status", "--no-renames", "-z", base, commit])
+    else:
+        rc, changes = _name_status(["diff-tree", "--no-commit-id", "--name-status", "--no-renames",
+                                    "-r", "-z", "--root", commit])
     if rc != 0:
-        return False, f"git diff-tree failed: {files}"
-    paths = [p for p in files.splitlines() if p.endswith(".conf")]
-    if not paths:
+        return False, f"git diff failed: {changes}"
+    changes = [(st, p) for st, p in changes if p.endswith(".conf")]
+    if not changes:
         return True, "commit changes no .conf file"
-    rc, out = _git("status", "--porcelain", "--untracked-files=no", "--", *paths)
-    if rc != 0:
-        return False, f"git status failed: {out}"
-    if out:
-        return False, f"files of the commit not on this node yet: {out.splitlines()[:3]}"
-    return True, f"commit and its {len(paths)} .conf file(s) present"
+    stale = [p for st, p in changes if st.startswith("D") and os.path.lexists(os.path.join(OPT_ZONES, p))]
+    if stale:
+        return False, f"deleted files still on this node: {stale[:3]}"
+    paths = [p for st, p in changes if not st.startswith("D")]
+    if paths:
+        rc, out = _git("status", "--porcelain", "--untracked-files=no", "--", *paths)
+        if rc != 0:
+            return False, f"git status failed: {out}"
+        if out:
+            return False, f"files of the commit not on this node yet: {out.splitlines()[:3]}"
+    return True, f"commit and its {len(changes)} .conf file(s) present"
+
+
+def validate_detail(out):
+    """Short reason for the result file: the first critical/config lines of the validate output
+    (the last line is only 'critical/cli: Config validation failed. Exiting.')."""
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    errors = [ln for ln in lines if "critical/config" in ln]
+    if errors:
+        return " | ".join(errors[:3])
+    return lines[-1] if lines else ""
 
 
 def handle_reload_request(now):
@@ -697,6 +795,13 @@ def handle_reload_request(now):
         STATE.pending_request, STATE.pending_since, STATE.request_failures = req, now, 0
     if now < STATE.next_attempt:
         return
+    if STATE.last_reload_at is not None:
+        since = time.monotonic() - STATE.last_reload_at
+        if since < RELOAD_MIN_INTERVAL:
+            log_throttled("request-interval", logging.INFO,
+                          f"Reload request waits {RELOAD_MIN_INTERVAL - since:.0f}s: the last reload "
+                          f"was {since:.0f}s ago (RELOAD_MIN_INTERVAL)", every=30)
+            return
 
     commit = (req.split() + ["", ""])[1]
     synced, why = zones_synced(commit)
@@ -715,19 +820,29 @@ def handle_reload_request(now):
             write_result(req, "sync-timeout", why)
         return
 
-    ready, _, reason = check_content()
+    ready, content_hash, reason = check_content()
     if not ready:
-        level = logging.ERROR if "Syncthing conflict file" in reason else logging.INFO
+        level = logging.ERROR if CONFLICT_PROBLEM in reason else logging.INFO
         log_throttled("request-content", level, f"Reload request waits for zones.d content: {reason}", every=60)
+        return
+
+    if STATE.validate_failed == (req, content_hash):
+        # Already reported for this request and exactly this content: validate again only when the
+        # content changes (a transient failure, or files still arriving), not every pass.
+        log_throttled("request-validate-failed", logging.INFO,
+                      "Reload request pending: validation failed for this content, waiting for it to change",
+                      every=300)
         return
 
     ok, expected, out = validate_config()
     if not ok:
-        # The running process keeps the last valid config; a new commit (new request) retries.
-        log.error(f"Requested reload: config validation FAILED, icinga2 NOT reloaded:\n{out}")
-        STATE.handled_request, STATE.pending_request = req, None
-        write_result(req, "validate-failed", out.strip().splitlines()[-1] if out.strip() else "")
+        # The running process keeps the last valid config. The request stays pending (a transient
+        # failure is retried once the content changes); a new commit (new request) replaces it.
+        log.error(f"Requested reload: config validation FAILED, icinga2 NOT reloaded:\n{out[-4000:]}")
+        if write_result_as_leader(req, "validate-failed", validate_detail(out)):
+            STATE.validate_failed = (req, content_hash)
         return
+    STATE.validate_failed = None
 
     with FS_LOCK:
         if STATE.desired_role != "leader" or not symlink_ok():
@@ -736,8 +851,11 @@ def handle_reload_request(now):
     ok, msg = reload_and_verify(expected)
     if ok:
         note_success()
+        STATE.last_reload_at = time.monotonic()
+        if commit and commit != "unknown":
+            STATE.loaded_commit = commit
         STATE.handled_request, STATE.pending_request = req, None
-        write_result(req, "ok", msg)
+        write_result(req, "ok", f"{msg}; {OK_SCOPE}")
         log.info(f"Requested reload verified: {msg}")
         return
     STATE.request_failures += 1
@@ -745,7 +863,13 @@ def handle_reload_request(now):
     if STATE.request_failures >= RELOAD_MAX_FAILURES:
         log.error(f"Giving up on reload request {req} after {STATE.request_failures} attempts")
         STATE.handled_request, STATE.pending_request = req, None
-        write_result(req, "reload-failed", msg)
+        write_result_as_leader(req, "reload-failed", msg)
+    else:
+        # The final reload-failed comes after RELOAD_MAX_FAILURES x (verify timeout + backoff),
+        # longer than a typical wait script: report each failed attempt, a waiting tool can fail
+        # early on it (the request is still retried).
+        write_result_as_leader(req, "reload-retrying",
+                               f"{STATE.request_failures}/{RELOAD_MAX_FAILURES} {msg}")
 
 
 def reconcile_follower(now):

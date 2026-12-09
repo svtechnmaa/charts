@@ -188,7 +188,14 @@ modules:
     enabled: false
   icingadb:
     enabled: true
-    ## Redis: always redis1 = icinga2 master-0, redis2 = master-1 (see _icingaweb-conf.tpl)
+    ## Redis: always redis1 = icinga2 master-0, redis2 = master-1 (see _icingaweb-conf.tpl), by the
+    ## per-pod DNS "<release>-icinga2-master-N.icinga2-headless.<namespace>.svc.<clusterDomain>".
+    ## redis1Host / redis2Host override that name (empty = the default above); needed when the icinga2
+    ## release has another name or a fullnameOverride. Two hosts with one master is intentional:
+    ## icingadb-web only uses redis2 when redis1 is unreachable.
+    redis:
+      redis1Host: ""
+      redis2Host: ""
   incubator:
     enabled: true
   grafana:

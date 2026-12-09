@@ -36,7 +36,11 @@
     - Every icinga2 master pod always runs its own `redis` and `icingadb` containers; icinga2 and
       icingadb always use `localhost:6379` (Icinga DB HA: one Redis + one icingadb per master).
     - icingaweb always uses `redis1` = Redis of master-0, `redis2` = Redis of master-1, through the
-      per-pod DNS of `icinga2-headless`.
+      per-pod DNS of `icinga2-headless` (`<release>-icinga2-master-N.icinga2-headless...`). That
+      name assumes the icinga2 release of the same chart naming; set
+      `modules.icingadb.redis.redis1Host` / `redis2Host` in the icingaweb values when the icinga2
+      release has another name or a `fullnameOverride`. Two hosts with one master is intentional
+      (icingadb-web only uses `redis2` when `redis1` is unreachable).
     - An environment that pointed icinga2 / icingaweb at an external Redis (`global.redis.host`),
       or disabled Icinga DB (`global.icingadb.enabled: false`), is switched to the in-pod Redis
       without warning on upgrade.
@@ -60,15 +64,57 @@ the other nodes restart themselves after they received the sync.
   restarts the masters. It writes `/opt/zones.d/.reload-request` (`<epoch> <commit> <host>`); the
   config master waits until that commit reached its node (Syncthing), validates, restarts itself,
   verifies the running hosts and writes `/opt/zones.d/.reload-result`
-  (`<commit> ok|validate-failed|reload-failed|sync-timeout <time> <pod> <detail>`). Tools that need
-  the result read that file. See `master.election` in values.yaml. `sync-timeout`: the commit was
-  not confirmed on the config master's node within `RELOAD_SYNC_TIMEOUT` (300 s); icinga2 keeps its
-  running config (it never loads another revision in its place) and the request stays pending.
-- A config master started without zones.d (`leader-no-content`: zones.d blocked by Syncthing
-  conflict files or never stable for `STARTUP_MAX_WAIT`) is not Ready until zones.d is promoted.
-- Every master start rewrites the hook (only when its content differs) and adds `.reload-request*`
-  and `.reload-result*` to `/opt/zones.d/.gitignore`, so a running cluster gets the new hook with
-  the rollout of the master StatefulSet.
+  (`<commit> ok|validate-failed|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>`).
+  Tools that need the result read that file. See `master.election` in values.yaml.
+    - `ok`: the config master reloaded and was verified (`program_start` changed, host count). The
+      follower and the satellites are NOT checked (the detail says `verified on leader only`); they
+      restart themselves after the config sync.
+    - `validate-failed`: the config does not validate (detail: the first `critical/config` lines).
+      The request stays pending and is validated again only when the content on disk changes; a
+      new commit is a new request.
+    - `reload-retrying n/3`: interim, written after each unverified reload attempt; the request is
+      still retried, so a waiting tool must not treat it as final (it may fail early on it).
+      `reload-failed` is final (after `RELOAD_MAX_FAILURES`, about 10 minutes).
+    - `sync-timeout`: the commit was not confirmed on the config master's node within
+      `RELOAD_SYNC_TIMEOUT` (300 s); icinga2 keeps its running config (it never loads another
+      revision in its place) and the request stays pending.
+  Requested reloads are at least `RELOAD_MIN_INTERVAL` (120 s) apart, so a second commit does not
+  restart the follower / satellites while they still copy the previous sync. A request is only
+  confirmed when the files of the commit (and of every commit since the last one this master
+  loaded) are on its node, and files the commit deleted are gone.
+- `reload-master` (in the master pods) no longer restarts anything: it writes a `.reload-request`
+  (`<epoch> <commit> <pod>-manual`) and waits up to 900 s for the matching `.reload-result` (exit
+  0 `ok`, 1 any other result, 2 no result). `sync-timeout` also exits 1 although the request stays
+  pending and is reloaded when the commit arrives later (check `.reload-result` again then).
+  Every reload goes through election.py; recover a broken follower with `kubectl delete pod`.
+- A config master started without zones.d (`leader-no-content`: zones.d blocked by a Syncthing
+  conflict copy of a `.conf` file or never stable for `STARTUP_MAX_WAIT`, or a config that does
+  not validate when the pod starts) is not Ready until zones.d is promoted; the promote is retried
+  with backoff. Only conflict copies Icinga2 would load (`*.sync-conflict-*.conf`, not hidden)
+  block; other conflict copies (e.g. of `.reload-request`) are only logged as a WARNING, delete
+  them.
+- Every master start rewrites the hook (only when its content differs) and adds `.reload-request*`,
+  `.reload-result*` and `*.sync-conflict-*` to `/opt/zones.d/.gitignore` (the request / result
+  files and Syncthing conflict copies must not make `git status` dirty, else Rundeck commits
+  them), so a running cluster gets the new hook with the rollout of the master StatefulSet.
+  `.stignore` is not used for it: it is per node and not synced.
+- The master readiness probe (`master.readinessProbe`, default on) applies to the masters only;
+  the satellites have their own `satellite.readinessProbe` (default off, so a satellite that is
+  not Ready stays in DNS as before). The master probe uses `curl -f`, a 401 is not Ready.
+- The `icinga2` ClusterIP Service only has Ready masters as endpoints (a master in
+  `leader-no-content` or starting is not). Consumers that need one specific master (Grafana
+  Icinga-Redis, topology-app, an icingaweb command transport) should use the per-pod DNS
+  `<release>-icinga2-master-0.icinga2-headless`; those consumer changes live in stacked_charts.
+- Masters are scaled only through `master.replicaCount` (`helm upgrade`). `master_zones.conf` is
+  shared in `/opt/zones.d` and identical on every pod by design; a master added with
+  `kubectl scale` above `replicaCount` is in no zone, has no endpoint and crash-loops.
+- `master.pdb.unhealthyPodEvictionPolicy` (default `AlwaysAllow`, rendered on Kubernetes >= 1.27):
+  a master that is not Ready does not block a node drain.
+- `master.election.readyTimeoutSeconds` is 720 s now and the master startupProbe threshold is
+  derived from it (at least `readyTimeoutSeconds + 300` s).
+- The generated `reload`, `reload-satellite` scripts (masters and satellites) read
+  `$ICINGA2_API_USER` / `$ICINGA2_API_PASSWORD` from the container env at run time; the
+  credentials are no longer written into the files.
 - Removed: the `auto-reload-satellite` CronJob and the `cronjob.*` values. It restarted every
   satellite from outside once a week.
 - `master_zones.conf` always lists the Endpoint of every master ordinal `0..master.replicaCount-1`
@@ -85,13 +131,69 @@ the other nodes restart themselves after they received the sync.
 - Satellites: a sidecar keeps the two satellites of a zone listed in each other's zone config
   (`satellite.zoneWatcher`). It adds a peer at once, removes a peer only when it is missing from
   DNS for `removeAfterSeconds`, and reloads icinga2 only when neither the satellite nor a master
-  started less than `reloadQuietSeconds` ago.
+  started less than `reloadQuietSeconds` ago. A master that does not answer counts as not quiet,
+  but a reload postponed for `reloadMaxPostponeSeconds` (600 s) is done anyway (WARNING). Zone
+  members are left unchanged while the pod's own DNS name does not resolve (DNS outage). The API
+  credentials are sent as an `Authorization` header; the certificate is not verified (the sidecar
+  has no CA mounted, localhost does not match the certificate).
 - `satellite.headlessService.publishNotReadyAddresses` (default `false`): `true` keeps restarting
   or crashlooping satellites in the DNS of `icinga2-satellite-headless`, so neither the zone
   watcher nor icinga2-rebalance reacts to a satellite restart. Enable it only with an icinga2 image
   whose icinga2-rebalance health-checks the satellites (`rebalance.satelliteHealth`, env
   `REBALANCE_*`); an older icinga2-rebalance reads the satellites from DNS only and would keep the
   hosts of a zone whose satellites are all broken.
+
+### Monitoring config reloads
+
+- `/opt/zones.d/.reload-result` (`<commit> <status> <time> <pod> <detail>`) is the outcome of the
+  last request; statuses: `ok`, `reload-retrying`, `reload-failed`, `validate-failed`,
+  `sync-timeout`. A request is pending while `/opt/zones.d/.reload-request`
+  (`<epoch> <commit> <host>`) names another commit than the result file, or the result is not
+  `ok`.
+- Alert on these election.py log lines (container `icinga2` of the master pods): `Requested config
+  not on this node after` (ERROR, sync-timeout), `Requested reload: config validation FAILED`
+  (ERROR), `Requested reload NOT verified` and `Giving up on reload request` (ERROR), `Leader, but
+  promote BLOCKED by Syncthing conflict files` (ERROR), `Config invalid at start` (ERROR) and
+  `Syncthing conflict copy ignored` (WARNING).
+- A master pod that stays not Ready with `leader without zones.d (leader-no-content)` in the
+  readiness probe output is blocked on the content of `/opt/zones.d`.
+- Planned as a follow-up, not part of this chart yet: Kubernetes Events per result / state change
+  and a passive `config-reload` check with the age of the pending request.
+
+### Rollback to icinga2 <= 1.8.24
+
+The old chart writes the post-commit hook only when it creates the git repository, so after
+`helm rollback` the new request-only hook stays in the shared `/opt/zones.d/.git` and the old
+election.py never reads the requests: reloads after a commit would stop without any message.
+Restore the old hook once (the repo is shared, one master is enough):
+
+```
+kubectl exec -i -n <namespace> <release>-icinga2-master-0 -c icinga2 -- bash -s <<'SH'
+H=/opt/zones.d/.git/hooks/post-commit
+{ echo '#!/bin/bash'
+  printf 'RELEASE_NAME=%q NAMESPACE=%q ICINGA2_API_USER=%q ICINGA2_API_PASSWORD=%q\n' "$RELEASE_NAME" "$NAMESPACE" "$ICINGA2_API_USER" "$ICINGA2_API_PASSWORD"
+  cat <<'HOOK'
+echo 'post-commit'
+MASTER_LIST=$(dig srv +search +short icinga2-headless |awk '{print $4}' | uniq | sed 's/.$//g')
+for MASTER in ${MASTER_LIST}
+do
+master_index=$(echo "$MASTER" | cut -d'.' -f1  | awk -F'-' '{print $NF}')
+url="https://$RELEASE_NAME-icinga2-master-${master_index}.icinga2-headless.$NAMESPACE:5665/v1/actions/restart-process?pretty=1"
+curl -k -s -S -i -u "$ICINGA2_API_USER:$ICINGA2_API_PASSWORD" -H 'Accept: application/json' -X POST "$url"
+done
+HOOK
+} > "$H" && chmod 755 "$H"
+SH
+```
+
+Like the old chart, this writes the release name, namespace and API credentials into the hook file
+(the hook runs inside whatever process makes the commit, Rundeck or icinga2-rebalance, which
+have none of these variables in their env), so the file is only as private as the volume. The
+command must run in the master `icinga2` container, where the variables exist. Verify with
+`kubectl exec ... -- cat /opt/zones.d/.git/hooks/post-commit` (the first lines hold the values)
+and a test commit made from the Rundeck pod, not from a master pod (the env there would hide a
+hook that lacks the values); both masters must restart. The leftover `.reload-request` /
+`.reload-result` files and the `.gitignore` patterns are harmless.
 
 ## How to use
 

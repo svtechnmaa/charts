@@ -11,7 +11,6 @@
 #
 # Examples:
 #   zone-manager.sh generate_master_zones /opt/zones.d/master_zones.conf master nmaa-icinga2-master 2 icinga2-headless.ns.svc.cluster.local
-#   zone-manager.sh generate_master_endpoint /opt/zones.d/master_zones.conf master master-0 master-0.icinga2-headless.ns.svc.cluster.local
 #   zone-manager.sh generate_satellite_endpoint /opt/zones.d/master/zone-satellite-0.conf.shared zone-satellite-0 satellite-0 master
 #   zone-manager.sh remove_endpoint /opt/zones.d/master_zones.conf master master-0
 #
@@ -24,6 +23,9 @@ log() {
 # ---------------------------------------------------------------------------
 # Low-level zones.conf editing primitives
 # ---------------------------------------------------------------------------
+# NOTE: the awk helpers below (here and remove_objects_matching) count braces per line; they do
+# not parse comments or strings. That is enough for the files this script generates itself
+# (no braces in comments / strings) and not for a hand-edited zones.conf.
 
 # Insert a line just before the closing brace of "object Zone <zone> { ... }"
 insert_into_zone_block() {
@@ -176,11 +178,6 @@ endpoint_object_exists() {
   grep -qE "object[ \t]+Endpoint[ \t]+\"${name}\"" "$file"
 }
 
-zone_block_exists() {
-  local file="$1" zone="$2"
-  grep -qE "object[ \t]+Zone[ \t]+\"${zone}\"" "$file"
-}
-
 endpoint_in_zone() {
   local file="$1" zone="$2" name="$3"
   extract_zone_block "$file" "$zone" | grep -qF "\"${name}\""
@@ -189,69 +186,6 @@ endpoint_in_zone() {
 # ---------------------------------------------------------------------------
 # High-level operations
 # ---------------------------------------------------------------------------
-
-# generate_master_endpoint <conf_file> <zone> <name> <host> [port=5665]
-#
-# Ensures <conf_file> declares an Endpoint <name> pointing at <host> and that
-# it is a member of Zone <zone>. Creates the file (with the global-templates /
-# director-global zones) if it doesn't exist yet.
-generate_master_endpoint() {
-  local conf_file="$1" zone="$2" name="$3" host="$4" port="${5:-5665}"
-  local tmp_file
-
-  if [[ ! -f "$conf_file" ]]; then
-    log "${conf_file} not found, creating it and initializing endpoints"
-    cat > "$conf_file" <<EOF
-object Endpoint "${name}" {
-  host = "${host}"
-  port = ${port}
-}
-
-object Zone "${zone}" {
-  endpoints = [ "${name}" ]
-}
-
-object Zone "global-templates" {
-  global = true
-}
-
-object Zone "director-global" {
-  global = true
-}
-EOF
-  else
-    if ! endpoint_object_exists "$conf_file" "$name"; then
-      log "${conf_file} exists, but endpoint ${name} not found, adding it"
-      cat >> "$conf_file" <<EOF
-
-object Endpoint "${name}" {
-  host = "${host}"
-  port = ${port}
-}
-EOF
-    fi
-
-    if ! zone_block_exists "$conf_file" "$zone"; then
-      log "${conf_file} exists, but zone ${zone} not found, adding it with endpoint ${name}"
-      cat >> "$conf_file" <<EOF
-
-object Zone "${zone}" {
-  endpoints = [ "${name}" ]
-}
-EOF
-    elif ! endpoint_in_zone "$conf_file" "$zone" "$name"; then
-      log "${conf_file} exists, but endpoint ${name} not found in zone ${zone}, adding it"
-      tmp_file="$(mktemp)"
-      insert_into_zone_block "$conf_file" "$zone" "  endpoints += [ \"${name}\" ]" > "$tmp_file"
-      mv "$tmp_file" "$conf_file"
-    fi
-  fi
-
-  tmp_file="$(mktemp)"
-  ensure_blank_lines_between_objects "$conf_file" > "$tmp_file" && mv "$tmp_file" "$conf_file"
-  chmod 644 "$conf_file"
-  log "Done. ${conf_file} is up to date for zone ${zone} / endpoint ${name}."
-}
 
 # generate_satellite_endpoint <conf_file> <zone> <name> <parent_zone> [port=5665]
 #
@@ -412,7 +346,7 @@ remove_endpoint() {
 # ---------------------------------------------------------------------------
 if [[ $# -eq 0 ]]; then
   echo "Usage: $0 <function> [args...]" >&2
-  echo "Functions: generate_master_zones, generate_master_endpoint, generate_satellite_endpoint, remove_endpoint" >&2
+  echo "Functions: generate_master_zones, generate_satellite_endpoint, remove_endpoint" >&2
   exit 1
 fi
 
