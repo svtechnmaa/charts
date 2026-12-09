@@ -9,6 +9,9 @@ metadata:
     app.kubernetes.io/component: icinga2
 spec:
   maxUnavailable: {{ .Values.master.pdb.maxUnavailable }}
+  {{- if and .Values.master.pdb.unhealthyPodEvictionPolicy (semverCompare ">=1.27-0" .Capabilities.KubeVersion.Version) }}
+  unhealthyPodEvictionPolicy: {{ .Values.master.pdb.unhealthyPodEvictionPolicy }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "common.labels.matchLabels" . | nindent 6 }}
