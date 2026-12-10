@@ -23,3 +23,11 @@ data:
     - pipeline.id: fortinet
       pipeline.ecs_compatibility: disabled
       path.config: "/etc/logstash/conf.d/fortinet.conf"
+
+    - pipeline.id: cisco
+      pipeline.ecs_compatibility: v8
+      path.config: "/etc/logstash/conf.d/cisco.conf"
+
+    - pipeline.id: physical
+      pipeline.ecs_compatibility: v8
+      path.config: "/etc/logstash/conf.d/physical.conf"

@@ -1,10 +1,12 @@
 # Logstash Chart
 
 Multi-vendor syslog ingestion for the NMAA stack. Logstash terminates syslog listeners for
-Juniper (Junos), H3C (Comware), Huawei (VRP) and Fortinet (FortiOS) devices, plus a Beats
+Juniper (Junos), H3C (Comware), Huawei (VRP), Fortinet (FortiOS), Cisco
+and physical devices, plus a Beats
 listener for offline log bundles uploaded by Rundeck, normalises each vendor format with
-grok/kv/translate filters, and writes to per-vendor Elasticsearch indices managed by the
-`elasticsearch` chart's ILM policies and rollover aliases.
+grok/kv/translate filters. The original pipelines write to per-vendor Elasticsearch
+indices managed by the `elasticsearch` chart's ILM policies and rollover aliases;
+the Cisco and physical pipelines write to data streams.
 
 Image: `ghcr.io/svtechnmaa/logstash:{{ .Values.global.elasticsearch.version }}` (8.9.1).
 
@@ -29,6 +31,8 @@ Image: `ghcr.io/svtechnmaa/logstash:{{ .Values.global.elasticsearch.version }}` 
 |   +--- h3c-cm.yml : H3C Comware pipeline
 |   +--- huawei-cm.yml : Huawei VRP pipeline
 |   +--- fortinet-cm.yml : Fortinet FortiOS pipeline
+|   +--- cisco-cm.yml : Cisco syslog pipeline
+|   +--- physical-cm.yml : physical syslog pipeline
 +--- values.yaml : define {{ .Values }} variable to use in template files
 ```
 
@@ -48,16 +52,19 @@ Image: `ghcr.io/svtechnmaa/logstash:{{ .Values.global.elasticsearch.version }}` 
 | `templates/h3c-cm.yml` | ConfigMap | `h3c` |
 | `templates/huawei-cm.yml` | ConfigMap | `huawei` |
 | `templates/fortinet-cm.yml` | ConfigMap | `fortinet` |
+| `templates/cisco-cm.yml` | ConfigMap | `cisco` |
+| `templates/physical-cm.yml` | ConfigMap | `physical` |
 
-The Deployment runs one `init-chown-data` initContainer (busybox) that creates
-`/var/log/logstash` on the host and chowns it to `1000:1000`. Parse-failure files are
-written there through a `hostPath` mount, so they survive pod restarts and are readable
-from the node.
+The Deployment mounts a pod-local `emptyDir` at `/var/log/logstash`. The
+`init-chown-data` initContainer (busybox) grants Logstash write access. Failure
+files stay available across container restarts in the same pod and disappear
+when that pod is replaced.
 
 ## Pipelines
 
-All five pipelines are declared in `templates/pipelines-cm.yml` and run with
-`pipeline.ecs_compatibility: disabled`.
+All seven pipelines are declared in `templates/pipelines-cm.yml`. Cisco and
+physical use `pipeline.ecs_compatibility: v8` for data stream output; the
+other five use `disabled`.
 
 | Pipeline id | Listener | Input plugin | Tag | Target index | Parse-failure sink |
 |---|---|---|---|---|---|
@@ -66,9 +73,15 @@ All five pipelines are declared in `templates/pipelines-cm.yml` and run with
 | `h3c` | 5513 UDP | `udp` | `h3c_log` | entry with prefix `h3c` | `/var/log/logstash/h3c_failed_log-%{+YYYY-MM}` |
 | `huawei` | 5514 UDP | `udp` | `huawei_log` | entry with prefix `huawei` | `/var/log/logstash/huawei_failed_log-%{+YYYY-MM}` |
 | `fortinet` | 5519 UDP | `udp` | `fortinet_log` | entry with prefix `fortinet` | `/var/log/logstash/fortinet_failed_log-%{+YYYY-MM}` |
+| `cisco` | 5516 TCP + UDP | `tcp`, `udp` | `cisco_log` | `logs-cisco-default` data stream | `/var/log/logstash/cisco_failed_log-%{+YYYY-MM}` |
+| `physical` | 5517 TCP + UDP | `tcp`, `udp` | `physical_log` | `logs-physical-default` data stream | `/var/log/logstash/physical_failed_log-%{+YYYY-MM}` |
 
-Every pipeline stamps `received_at` (ingest time) and `received_from` (sender, from
-`[host]`) before parsing.
+The Cisco and physical pipelines write parse failures to files under
+`/var/log/logstash` inside their pod; only successfully parsed events go to
+their data streams.
+
+The five original pipelines stamp `received_at` (ingest time) and
+`received_from` (sender, from `[host]`) before parsing.
 
 ### Field naming
 
@@ -147,7 +160,6 @@ running Junos pipelines.
   - the ILM policies, index templates and rollover aliases created by `bootstrap-es-index`
 - `ghcr-pull-secret` in the namespace (both the Deployment and the initContainer pull from
   `ghcr.io`)
-- A writable `/var/log/logstash` on every node that can schedule the pod (`hostPath`)
 
 ## Configuration
 
@@ -176,7 +188,7 @@ Supplied by the umbrella chart or the `elasticsearch` chart.
 | `global.elasticsearch.nodes[].name` | The node list those hosts are built from — **not defined in this chart's values.yaml** |
 | `global.elasticsearch.version` | Logstash image tag |
 | `global.elasticsearch.index.name` | Index selection (see above) |
-| `global.elasticsearch.adminUser.name` / `.pass` | Credentials rendered into every pipeline's `elasticsearch` output |
+| `global.elasticsearch.adminUser.name` / `.pass` | Credentials rendered into the original pipelines' `elasticsearch` outputs; the Cisco and physical pipelines use the Deployment's `ES_USER` / `ES_PASSWORD` Secret references |
 | `global.logstash.loadBalancerIP` | Service `loadBalancerIP` |
 | `global.externalIP` | Service `externalIPs` |
 | `global.imageRegistry` | Overrides `ghcr.io` for the Logstash image |
@@ -210,7 +222,7 @@ Supplied by the umbrella chart or the `elasticsearch` chart.
         kubectl get pods -l app.kubernetes.io/name=logstash
         kubectl get svc logstash
         ```
-    - Check that all five pipelines started
+    - Check that all seven pipelines started
         ```
         kubectl logs deploy/logstash | grep -i "Pipeline started"
         ```
