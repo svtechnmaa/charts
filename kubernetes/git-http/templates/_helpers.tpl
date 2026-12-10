@@ -11,11 +11,5 @@
 {{- end -}}
 
 {{- define "git-http.auth.username" -}}
-{{- $username := .Values.global.github.user -}}
-{{- required "A Git HTTP username is required. Set global.github.user" $username -}}
-{{- end -}}
-
-{{- define "git-http.auth.password" -}}
-{{- $password := .Values.global.github.fg_token -}}
-{{- required "A Git HTTP password is required. Set global.github.fg_token" $password -}}
+{{- required "auth.username is required for managed Git HTTP authentication" .Values.auth.username -}}
 {{- end -}}

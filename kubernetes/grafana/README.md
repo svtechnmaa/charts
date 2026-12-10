@@ -50,7 +50,16 @@ auth Secret created. Admin and DB keys must differ when both are stored in the m
 | `grafanaEntities.image` | Entities image; must contain `git` and `yq` v4. |
 | `grafanaConfig.auth` | Grafana admin username/password or existing Secret. |
 | `grafanaConfig.database` | MariaDB/MySQL connection and credentials. |
+| `grafanaConfig.subPath` | Grafana URL prefix used by all init Job API calls; empty for root. |
 | `global.github.fg_token` | GitHub source access and GitHub-mode Git Sync token. |
+
+Changing `gitsync.mode` or its URL requires a full Helm upgrade so the Grafana
+Deployment receives the new Git host and TLS setting. Rendering or applying only
+the init Job leaves the running Grafana Pod unchanged. The Job checks these
+settings when `/api/admin/settings` is accessible; otherwise it logs a warning.
+The active URL supplies the allowed Git host automatically. HTTP enables
+`GF_PROVISIONING_ALLOW_INSECURE`; HTTPS disables it. When changing mode or URL,
+migrate existing Repository resources that still use the previous host.
 
 The chart accepts legacy `global.adminUser` and `global.adminPassword`.
 For username and initial password independently, a nonempty
@@ -142,7 +151,8 @@ match this value.
 4. Three Job containers run concurrently. `gitsync-init` configures dashboard
    Git Sync for `<path>/dashboards`; `datasource-init` creates missing
    datasources from `<path>/datasources/*.yaml` via Grafana API; `library-init`
-   reconciles `<path>/libraryelements/**/*.json` through Grafana API.
+   creates or updates `<path>/libraryelements/**/*.json` through Grafana API.
+   Library panels removed from Git remain in Grafana until deleted in the UI.
 
 Datasource files contain a YAML list with one or more entries. The Job selects
 existing datasources by UID or name and never updates them, so UI edits and

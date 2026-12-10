@@ -97,6 +97,21 @@ Build a stable environment variable name for datasource secure fields.
 {{- $mode := include "grafana.gitsyncMode" . -}}
 {{- required (printf "gitsync.%s.url is required" $mode) (index .Values.gitsync $mode).url -}}
 {{- end -}}
+{{- define "grafana.gitsyncHost" -}}
+{{- $url := include "grafana.gitsyncUrl" . -}}
+{{- $host := get (urlParse $url) "host" | toString -}}
+{{- required "The selected gitsync URL must include a host" $host -}}
+{{- end -}}
+
+{{- define "grafana.allowedGitUrls" -}}
+{{- include "grafana.gitsyncHost" . -}}
+{{- end -}}
+
+{{- define "grafana.allowInsecureGit" -}}
+{{- $scheme := get (urlParse (include "grafana.gitsyncUrl" .)) "scheme" -}}
+{{- if eq $scheme "http" -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
 {{/* Destination credentials belong to git-http when that server is selected. */}}
 {{- define "grafana.gitAuthSecretName" -}}
 {{- if eq (include "grafana.gitsyncMode" .) "git" -}}

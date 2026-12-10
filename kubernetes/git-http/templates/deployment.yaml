@@ -66,7 +66,7 @@ spec:
               username="$(cat /credentials/username)"
               test -n "$username" && test -s /credentials/password
               # Use the distro binary installed by apache2-utils. SHA-512
-              # crypt supports long tokens; bcrypt rejects inputs over 72 bytes.
+              # crypt supports long passwords; bcrypt rejects inputs over 72 bytes.
               /usr/bin/htpasswd -ci5 /auth/htpasswd "$username" < /credentials/password
               /usr/bin/htpasswd -vi /auth/htpasswd "$username" < /credentials/password
               chmod 400 /auth/htpasswd

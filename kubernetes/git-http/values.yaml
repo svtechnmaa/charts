@@ -1,7 +1,4 @@
 global:
-  github:
-    user: ""
-    fg_token: ""
   sharedVolume:
     enabled: true    # Enable for adding Volume/VolumeMounts to pod
   sharedPersistenceVolume:
@@ -27,9 +24,12 @@ image:
 
 imagePullSecrets: []
 
-# This chart is the sole producer. Existing nonempty managed keys are retained.
+# This chart owns its Basic Auth credential. Existing nonempty managed keys are
+# retained; password is generated on first install when no initial value is set.
 # An external Secret must provide username/password in the same namespace.
 auth:
+  username: grafana
+  password: ""
   existingSecret: ""
 
 replicaCount: 1
@@ -85,12 +85,11 @@ apache:
   forceProtocolV2: false
 
 # Git configuration applied to every declared bare repository on pod startup.
-# Non-fast-forward updates are enabled because the Grafana bootstrap workflow
-# intentionally promotes gitsync.remote_branch to main with force-with-lease.
-# Ref deletion remains disabled.
+# Reject history rewrites and branch deletion. The current init and bundle
+# workflows create missing refs or advance existing refs by fast-forward only.
 repositoryConfig:
   uploadpack.allowFilter: true
-  receive.denyNonFastForwards: false
+  receive.denyNonFastForwards: true
   receive.denyDeletes: true
   http.receivepack: true
 
@@ -100,8 +99,9 @@ service:
   annotations: {}
   sessionAffinity: None
 
+# Grafana uses the in-cluster Service. Opt in only when external Git access is needed.
 ingress:
-  enabled: true
+  enabled: false
   className: ""
   annotations:
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"

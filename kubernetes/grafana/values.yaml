@@ -239,10 +239,6 @@ gitsync:
       write: true
       branch: "main"
       path: [nmaa, itim]
-    - org: "Development"
-      write: false
-      branch: "development"
-      path: [nmaa, itim]
   # Reference the git-http producer Secret; Grafana never copies its credentials.
   git:
     auth:
