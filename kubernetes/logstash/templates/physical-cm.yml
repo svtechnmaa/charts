@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: physical
+data:
+  physical.conf: |
+    input {
+      tcp {
+        port => 5517
+        tags => ["physical_log"]
+      }
+
+      udp {
+        port => 5517
+        tags => ["physical_log"]
+      }
+    }
+
+    filter {
+      #
+      # Normalize host field
+      #
+      mutate {
+        rename => {
+          "[host][ip]" => "source_ip"
+        }
+        remove_field => ["host"]
+      }
+
+      #
+      # Parse RFC5424 syslog format
+      #
+      grok {
+        match => {
+          "message" => [
+            "^<%{NUMBER:syslog_pri}>%{NUMBER:version}\s+%{TIMESTAMP_ISO8601:log_timestamp}\s+%{HOSTNAME:system}\s+%{WORD:appname}\s+%{DATA:procid}\s+%{DATA:msgid}\s+%{GREEDYDATA:msg}$"
+          ]
+        }
+      }
+
+      #
+      # Decode PRI into severity / facility
+      #
+      syslog_pri {
+        syslog_pri_field_name => "syslog_pri"
+      }
+
+      if [message] =~ /(?i)Host REST (login|logout):/ {
+        mutate {
+          add_tag => ["rest_event"]
+        }
+      }
+      if [message] =~ /(?i)Browser (login|logout): monitor\b/ {
+        mutate {
+          add_tag => ["monitor_event"]
+        }
+      }
+
+      #
+      # Parse timestamp
+      #
+      date {
+        match   => ["log_timestamp", "ISO8601"]
+        target  => "ilo_timestamp"
+        timezone => "UTC"
+      }
+
+      #
+      # Cleanup
+      #
+      mutate {
+        remove_field => ["log_timestamp"]
+      }
+    }
+
+    output {
+      if "physical_log" in [tags] {
+        if "_grokparsefailure" in [tags] or "_dateparsefailure" in [tags] {
+          file { path => "/var/log/logstash/physical_failed_log-%{+YYYY-MM}" }
+        } else {
+          elasticsearch {
+            hosts => [
+              "https://svtech-es-master:9200",
+              "https://svtech-es-hot-data:9200",
+              "https://svtech-es-data:9200"
+            ]
+
+            data_stream                 => true
+            data_stream_type            => "logs"
+            data_stream_dataset         => "physical"
+            data_stream_namespace       => "default"
+            user                         => "${ES_USER}"
+            password                     => "${ES_PASSWORD}"
+            ssl                          => true
+            ssl_certificate_verification => false
+          }
+        }
+      }
+
+      # Debug (enable when needed)
+      # stdout {
+      #   codec => rubydebug
+      # }
+    }
