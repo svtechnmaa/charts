@@ -1,0 +1,10 @@
+apiVersion: v2
+name: unified-api-gateway
+description: Unified API gateway (Apache APISIX, standalone) in front of Elasticsearch, ArangoDB and Mage, secured by Keycloak
+type: application
+version: 0.1.0
+appVersion: "v1.0.0"
+dependencies:
+  - name: common
+    repository: https://svtechnmaa.github.io/charts/artifacthub/
+    version: 1.x.x
