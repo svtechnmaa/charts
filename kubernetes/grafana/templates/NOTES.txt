@@ -1,0 +1,6 @@
+{{- if .Values.gitsync.enabled }}
+Git Sync runtime host: {{ include "grafana.gitsyncHost" . }}
+When changing gitsync.mode or its URL, upgrade the Grafana Deployment too.
+Applying templates/init-job.yaml alone does not update GF_PROVISIONING_ALLOWED_GIT_URLS
+or GF_PROVISIONING_ALLOW_INSECURE on the running Grafana Pod.
+{{- end }}
