@@ -266,7 +266,7 @@
                     )"
                     cat >> "${WORKDIR}/repository.yaml" <<EOF
                 workflows:
-                  - write
+                  - {{ ternary "branch" "write" (eq .Values.gitsync.mode "github") }}
                 commit:
                   singleResourceMessageTemplate: ${commit_template_json}
                   enforceTemplate: true
