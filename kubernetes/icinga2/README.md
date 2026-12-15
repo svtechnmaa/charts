@@ -68,29 +68,46 @@ the other nodes restart themselves after they received the sync.
   Tools that need the result read that file. See `master.election` in values.yaml.
     - `ok`: the config master reloaded and was verified (`program_start` changed, host count). The
       follower and the satellites are NOT checked (the detail says `verified on leader only`); they
-      restart themselves after the config sync.
+      restart themselves after the config sync. Exception: `ok ... loaded on start as leader` is
+      written when the config master starts icinga2 with a validated config, before its API is up;
+      it is validated but not verified, and the detail says so (`not verified: icinga2 was
+      starting`). A request for a commit older than HEAD is loaded as HEAD (the commit contains
+      it) and its result names the HEAD commit.
     - `validate-failed`: the config does not validate (detail: the first `critical/config` lines).
       The request stays pending and is validated again only when the content on disk changes; a
-      new commit is a new request.
+      new commit is a new request. A detail starting with `transient:` means `icinga2 daemon
+      --validate` did not complete (timeout, cannot run): it says nothing about the config and is
+      retried after a back-off.
     - `reload-retrying n/3`: interim, written after each unverified reload attempt; the request is
       still retried, so a waiting tool must not treat it as final (it may fail early on it).
-      `reload-failed` is final (after `RELOAD_MAX_FAILURES`, about 10 minutes).
+      `reload-failed` is final (after `RELOAD_MAX_FAILURES`, usually about 10-15 minutes:
+      3 attempts, each = validate (up to 300 s, normally seconds) + restart call (up to 60 s) + verify
+      (up to 180 s) + host count (up to 60 s), plus 2 waits of `RELOAD_MIN_INTERVAL` (120 s) between
+      the attempts).
     - `sync-timeout`: the commit was not confirmed on the config master's node within
       `RELOAD_SYNC_TIMEOUT` (300 s); icinga2 keeps its running config (it never loads another
       revision in its place) and the request stays pending.
-  Requested reloads are at least `RELOAD_MIN_INTERVAL` (120 s) apart, so a second commit does not
-  restart the follower / satellites while they still copy the previous sync. A request is only
-  confirmed when the files of the commit (and of every commit since the last one this master
-  loaded) are on its node, and files the commit deleted are gone.
+  Requested reloads, including retries of an unverified one, are at least `RELOAD_MIN_INTERVAL`
+  (120 s) apart, so a second commit does not restart the follower / satellites while they still
+  copy the previous sync. A request is only confirmed when the files of the commit itself are on
+  its node unmodified, and files that the commit or an earlier unloaded one deleted are gone. A
+  tracked file of an earlier commit that differs from HEAD does not block (WARNING
+  `tracked file of an earlier commit differs from HEAD, not blocking`, also added to the `ok`
+  detail).
 - `reload-master` (in the master pods) no longer restarts anything: it writes a `.reload-request`
-  (`<epoch> <commit> <pod>-manual`) and waits up to 900 s for the matching `.reload-result` (exit
-  0 `ok`, 1 any other result, 2 no result). `sync-timeout` also exits 1 although the request stays
+  (`<epoch> <commit> <pod>-manual`) and waits up to 900 s for a new `.reload-result` line (one that
+  differs from the line before the request) that names the commit or a descendant (exit 0 `ok`,
+  1 any other result, 2 no result). `sync-timeout` also exits 1 although the request stays
   pending and is reloaded when the commit arrives later (check `.reload-result` again then).
-  Every reload goes through election.py; recover a broken follower with `kubectl delete pod`.
+  Config-change reloads of the config master go through election.py. `reload` and
+  `reload-satellite` still restart icinga2 directly (manual tools, they print a WARNING; not for
+  use right after a config change); the zone watcher restarts its satellite after its guard.
+  Recover a broken follower with `kubectl delete pod`.
 - A config master started without zones.d (`leader-no-content`: zones.d blocked by a Syncthing
   conflict copy of a `.conf` file or never stable for `STARTUP_MAX_WAIT`, or a config that does
   not validate when the pod starts) is not Ready until zones.d is promoted; the promote is retried
-  with backoff. Only conflict copies Icinga2 would load (`*.sync-conflict-*.conf`, not hidden)
+  with backoff, and changed zones.d content (a fixing commit) is tried at once; a request whose
+  commit does not validate gets its `validate-failed` result there too. Only conflict copies Icinga2 would load (`*.sync-conflict-*.conf`, not hidden)
   block; other conflict copies (e.g. of `.reload-request`) are only logged as a WARNING, delete
   them.
 - Every master start rewrites the hook (only when its content differs) and adds `.reload-request*`,
@@ -111,7 +128,9 @@ the other nodes restart themselves after they received the sync.
 - `master.pdb.unhealthyPodEvictionPolicy` (default `AlwaysAllow`, rendered on Kubernetes >= 1.27):
   a master that is not Ready does not block a node drain.
 - `master.election.readyTimeoutSeconds` is 720 s now and the master startupProbe threshold is
-  derived from it (at least `readyTimeoutSeconds + 300` s).
+  derived from it. The startupProbe (rendered only with `master.redisProbe.enabled`, default on)
+  allows about `readyTimeoutSeconds + 300` s: `failureThreshold = max(configured,
+  floor((readyTimeoutSeconds + 300) / periodSeconds))`.
 - The generated `reload`, `reload-satellite` scripts (masters and satellites) read
   `$ICINGA2_API_USER` / `$ICINGA2_API_PASSWORD` from the container env at run time; the
   credentials are no longer written into the files.
@@ -125,36 +144,57 @@ the other nodes restart themselves after they received the sync.
   DOWN. Host files of ordinals `>= replicaCount` are removed on the next master start. The first
   rollout to this version still runs the old preStop once per pod.
 - icinga2-rebalance gets `REBALANCE_RELOAD_ON_MASTER_CHANGE=false`: it no longer requests a
-  reload when a master pod comes or goes (an older image ignores the env and still does).
-- Do not restart a follower master or a satellite from outside (`restart-process`,
+  reload when a master pod comes or goes (an older version of the code ignores the env and still
+  does).
+- Do not restart a follower master or a satellite from outside (`restart-process`, `reload`,
   `reload-satellite`) right after a config change; it reloads by itself once the sync is copied.
 - Satellites: a sidecar keeps the two satellites of a zone listed in each other's zone config
   (`satellite.zoneWatcher`). It adds a peer at once, removes a peer only when it is missing from
   DNS for `removeAfterSeconds`, and reloads icinga2 only when neither the satellite nor a master
   started less than `reloadQuietSeconds` ago. A master that does not answer counts as not quiet,
-  but a reload postponed for `reloadMaxPostponeSeconds` (600 s) is done anyway (WARNING). Zone
+  but is ignored after `reloadMaxPostponeSeconds` (600 s, WARNING); a master or the local icinga2
+  that started less than `reloadQuietSeconds` ago (or a local icinga2 that does not answer) always
+  postpones. Zone
   members are left unchanged while the pod's own DNS name does not resolve (DNS outage). The API
   credentials are sent as an `Authorization` header; the certificate is not verified (the sidecar
   has no CA mounted, localhost does not match the certificate).
 - `satellite.headlessService.publishNotReadyAddresses` (default `false`): `true` keeps restarting
   or crashlooping satellites in the DNS of `icinga2-satellite-headless`, so neither the zone
-  watcher nor icinga2-rebalance reacts to a satellite restart. Enable it only with an icinga2 image
+  watcher nor icinga2-rebalance reacts to a satellite restart. Enable it only with a
+  SVTECH-Junos-Automation version on the repo_automation volume (`/opt/SVTECH-Junos-Automation`)
   whose icinga2-rebalance health-checks the satellites (`rebalance.satelliteHealth`, env
   `REBALANCE_*`); an older icinga2-rebalance reads the satellites from DNS only and would keep the
   hosts of a zone whose satellites are all broken.
+- Updating icinga2-rebalance: its code is not part of the rebalance image, the pod runs
+  `/opt/SVTECH-Junos-Automation/module_utils/icinga2_rebalance.py` from the repo_automation volume
+  (`automation-repo-volume`, mounted at `/opt/SVTECH-Junos-Automation`). The `preparation` chart
+  (`init-repo` Job) copies the repo from its image into that volume only when the `completed`
+  marker is missing. To update: either ship a new preparation image, delete
+  `/opt/SVTECH-Junos-Automation/completed` on the volume and rerun the preparation Job, or update
+  the files on the volume directly. Then restart the pod:
+  `kubectl rollout restart deployment/<release>-icinga2-rebalance` (the name is
+  `<fullname>-rebalance`).
 
 ### Monitoring config reloads
 
 - `/opt/zones.d/.reload-result` (`<commit> <status> <time> <pod> <detail>`) is the outcome of the
   last request; statuses: `ok`, `reload-retrying`, `reload-failed`, `validate-failed`,
-  `sync-timeout`. A request is pending while `/opt/zones.d/.reload-request`
-  (`<epoch> <commit> <host>`) names another commit than the result file, or the result is not
-  `ok`.
+  `sync-timeout`. A request is pending while there is no result for it yet, or its result is
+  `sync-timeout`, `validate-failed` or `reload-retrying`; `ok` and `reload-failed` are final. A
+  result belongs to the request if it names the requested commit (or a descendant) and was written
+  after the request. A new `.reload-request` for the same commit (e.g. from `reload-master`) is
+  pending again until a new result is written.
 - Alert on these election.py log lines (container `icinga2` of the master pods): `Requested config
   not on this node after` (ERROR, sync-timeout), `Requested reload: config validation FAILED`
   (ERROR), `Requested reload NOT verified` and `Giving up on reload request` (ERROR), `Leader, but
-  promote BLOCKED by Syncthing conflict files` (ERROR), `Config invalid at start` (ERROR) and
-  `Syncthing conflict copy ignored` (WARNING).
+  promote BLOCKED by Syncthing conflict files` (ERROR), `Config invalid at start` (ERROR),
+  `Content still not ready after STARTUP_MAX_WAIT` (ERROR, the master starts as
+  leader-no-content), `Leader reload NOT verified` (ERROR), `Follower reload NOT verified`
+  (ERROR), `Config validation FAILED` (ERROR, promote), `Requested reload: validate did not
+  complete` and `Config validation did not complete` (ERROR, transient: timeout or icinga2 could
+  not run, retried after a back-off), `tracked file of an earlier commit differs from HEAD, not
+  blocking` (WARNING), `Lease lost: result` (WARNING, a result was not written because the node
+  is no longer the config master) and `Syncthing conflict copy ignored` (WARNING).
 - A master pod that stays not Ready with `leader without zones.d (leader-no-content)` in the
   readiness probe output is blocked on the content of `/opt/zones.d`.
 - Planned as a follow-up, not part of this chart yet: Kubernetes Events per result / state change

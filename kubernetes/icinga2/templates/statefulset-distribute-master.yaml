@@ -167,6 +167,7 @@ spec:
             # Add curl into reload
             log "Add reload script to reload icinga2 config and restart icinga2 process"
             cat << EOF > /usr/bin/reload
+            echo "WARNING: this restarts icinga2 directly. Do not use it right after a config change: the node reloads by itself after the config sync. On a master use reload-master for config changes." >&2
             icinga2 daemon -C > /dev/null 2>&1
             exit_code=\$?
             if [[ \$exit_code -eq 0 ]]; then
@@ -185,9 +186,12 @@ spec:
             touch /usr/bin/reload-master
             chmod -R 775 /usr/bin/reload-master
             chown icinga:icinga /usr/bin/reload-master
-            # Manual reload of the config master through election.py, the only reload path: write
-            # a reload request like the post-commit hook (a new epoch makes it a new request even
-            # for the same commit) and wait for its result in /opt/zones.d/.reload-result.
+            # Manual reload of the config master through election.py: write a reload request like
+            # the post-commit hook (a new epoch makes it a new request even for the same commit)
+            # and wait for its result in /opt/zones.d/.reload-result. The result must differ from
+            # the first line of the result file before the request (BEFORE: election.py writes a
+            # new line, with a new time, for every result) and name this commit or a descendant (a
+            # request for an older commit than HEAD is loaded as HEAD and the result names HEAD).
             # Nothing is restarted from here: restarting the follower from outside while the
             # leader pushes the config sync leaves its api/zones half-copied. Recover a broken
             # follower with `kubectl delete pod`. Quoted heredoc: no credentials, nothing to expand.
@@ -201,6 +205,7 @@ spec:
             RESULT="$REPO/.reload-result"
             COMMIT=$(git -c safe.directory='*' -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
             NOW=$(date +%s)
+            BEFORE=$(head -n 1 "$RESULT" 2>/dev/null)
             TMP="$REPO/.reload-request.tmp.$BASHPID"
             if ! { printf '%s %s %s\n' "$NOW" "$COMMIT" "$(hostname)-manual" > "$TMP" && mv -f "$TMP" "$REPO/.reload-request"; }; then
               echo "Cannot write $REPO/.reload-request"
@@ -210,11 +215,10 @@ spec:
             last=""
             for i in $(seq 1 180); do
               sleep 5
-              [[ -f "$RESULT" ]] || continue
-              [[ $(stat -c %Y "$RESULT" 2>/dev/null || echo 0) -ge $NOW ]] || continue
-              line=$(head -n 1 "$RESULT")
+              line=$(head -n 1 "$RESULT" 2>/dev/null)
+              [[ -n "$line" && "$line" != "$BEFORE" ]] || continue
               read -r r_commit r_status _ <<< "$line"
-              [[ "$r_commit" == "$COMMIT" ]] || continue
+              [[ "$r_commit" == "$COMMIT" ]] || git -c safe.directory='*' -C "$REPO" merge-base --is-ancestor "$COMMIT" "$r_commit" 2>/dev/null || continue
               case "$r_status" in
                 ok) echo "$line"; exit 0 ;;
                 reload-retrying) [[ "$line" == "$last" ]] || echo "$line"; last="$line" ;;
@@ -231,6 +235,7 @@ spec:
             chmod -R 775 /usr/bin/reload-satellite
             chown icinga:icinga /usr/bin/reload-satellite
             cat << EOF > /usr/bin/reload-satellite
+            echo "WARNING: this restarts the satellites directly. Do not use it right after a config change: a satellite reloads by itself after the config sync." >&2
             echo 'Restarting satellite...'
             SATELLITE_LIST=\$(dig srv +search +short icinga2-satellite-headless |awk '{print \$4}' | uniq | sed 's/.$//g')
             for SATELLITE in \${SATELLITE_LIST}

@@ -168,6 +168,7 @@ spec:
             # Add curl into reload
             log "Add reload script to reload icinga2 config and restart icinga2 process"
             cat << EOF > /usr/bin/reload
+            echo "WARNING: this restarts icinga2 directly. Do not use it right after a config change: the node reloads by itself after the config sync." >&2
             icinga2 daemon -C > /dev/null 2>&1
             exit_code=\$?
             if [[ \$exit_code -eq 0 ]]; then
@@ -187,6 +188,7 @@ spec:
             chmod -R 775 /usr/bin/reload-satellite
             chown icinga:icinga /usr/bin/reload-satellite
             cat << EOF > /usr/bin/reload-satellite
+            echo "WARNING: this restarts the satellites directly. Do not use it right after a config change: a satellite reloads by itself after the config sync." >&2
             echo 'Restarting satellite...'
             SATELLITE_LIST=\$(dig srv +search +short icinga2-satellite-headless |awk '{print \$4}' | uniq | sed 's/.$//g')
             for SATELLITE in \${SATELLITE_LIST}
@@ -347,8 +349,10 @@ spec:
             # Reload guard: never restart icinga2 while a master may be syncing config to it (this
             # pod or a master started less than RELOAD_QUIET_SECONDS ago, or a master not
             # answering). An external restart during that copy leaves api/zones half-copied and
-            # Icinga2 never repairs it. A reload postponed for GUARD_MAX_POSTPONE seconds is done
-            # anyway (WARNING), so a master that is down for good does not block it for ever.
+            # Icinga2 never repairs it. After GUARD_MAX_POSTPONE seconds of postponing, a master
+            # that does not answer is ignored (WARNING), so a master that is down for good does not
+            # block the reload for ever. A master or the local icinga2 that started less than
+            # RELOAD_QUIET_SECONDS ago always postpones, forced or not.
             POD_INDEX=${POD_NAME##*-}
             ZONE_INDEX=$((POD_INDEX/2))
             SATELLITE_ZONE_NAME="${ZONE}-${ZONE_INDEX}"
@@ -391,27 +395,42 @@ spec:
               echo $(( $(date +%s) - ${start%.*} ))
             }
 
-            # True when no master can be sending config to this satellite right now. A master that
-            # does not answer is NOT quiet (it may be restarting and about to sync): the caller
-            # caps the postponement (GUARD_MAX_POSTPONE), so a master that is down for good does
-            # not block the reload for ever. Masters first, this satellite last: the answer that
-            # decides is the freshest one when the restart follows.
+            # True when no master can be sending config to this satellite right now. Every master
+            # and the local icinga2 are checked (no early return), GUARD lists all reasons.
+            # $1 = normal: a master that does not answer is NOT quiet (it may be restarting and
+            # about to sync). $1 = force (after GUARD_MAX_POSTPONE): such a master is only logged,
+            # so one that is down for good does not block the reload for ever. A master or the
+            # local icinga2 that started less than QUIET seconds ago is not quiet in both modes,
+            # and so is a local icinga2 that does not answer. Masters first, this satellite last:
+            # the answer that decides is the freshest one when the restart follows.
             sync_quiet() {
-              local up host
+              local mode="${1:-normal}" up host quiet=0 reasons=""
               for host in $MASTER_HOSTS; do
-                if ! up=$(uptime_of "$host"); then GUARD="${host%%.*} not answering"; return 1; fi
-                if [[ $up -lt $QUIET ]]; then GUARD="${host%%.*} started ${up}s ago"; return 1; fi
+                if ! up=$(uptime_of "$host"); then
+                  if [[ "$mode" == "force" ]]; then
+                    log "Master ${host%%.*} not answering, ignored (forced mode)"
+                  else
+                    reasons+="${reasons:+, }${host%%.*} not answering"; quiet=1
+                  fi
+                elif [[ $up -lt $QUIET ]]; then
+                  reasons+="${reasons:+, }${host%%.*} started ${up}s ago"; quiet=1
+                fi
               done
-              if ! up=$(uptime_of localhost); then GUARD="local icinga2 API not answering"; return 1; fi
-              if [[ $up -lt $QUIET ]]; then GUARD="local icinga2 started ${up}s ago"; return 1; fi
-              return 0
+              if ! up=$(uptime_of localhost); then
+                reasons+="${reasons:+, }local icinga2 API not answering"; quiet=1
+              elif [[ $up -lt $QUIET ]]; then
+                reasons+="${reasons:+, }local icinga2 started ${up}s ago"; quiet=1
+              fi
+              GUARD="$reasons"
+              return $quiet
             }
 
-            # $1 = force: skip the guard (postponed longer than MAX_POSTPONE)
+            # $1 = force: the guard ignores masters that do not answer (postponed longer than
+            # MAX_POSTPONE), it still waits for a recent start
             reload_icinga2() {
               # Checked again right before the restart: a master may have restarted while the
               # caller's check ran.
-              if [[ "${1:-}" != "force" ]] && ! sync_quiet; then
+              if ! sync_quiet "${1:-normal}"; then
                 log "Reload postponed at the last check: ${GUARD}"
                 return 1
               fi
@@ -476,8 +495,15 @@ spec:
                 if sync_quiet; then
                   if reload_icinga2; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
                 elif [[ $(( $(date +%s) - POSTPONED_SINCE )) -ge $MAX_POSTPONE ]]; then
-                  log "WARNING: reload postponed for over ${MAX_POSTPONE}s (${GUARD}), reloading anyway"
-                  if reload_icinga2 force; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
+                  NORMAL_GUARD="$GUARD"
+                  if sync_quiet force; then
+                    log "WARNING: reload postponed for over ${MAX_POSTPONE}s (${NORMAL_GUARD}), reloading anyway (unreachable masters ignored)"
+                    if reload_icinga2 force; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
+                  else
+                    log "Reload postponed (forced mode): ${GUARD}"
+                    sleep 5
+                    continue
+                  fi
                 else
                   log "Reload postponed: ${GUARD} (a master may be syncing config to this satellite)"
                   sleep 5

@@ -251,14 +251,19 @@ master:
     ## verifies, and writes /opt/zones.d/.reload-result
     ## "<commit> ok|validate-failed|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>".
     ## ok: the leader reloaded and was verified (program_start changed, host count); the follower and
-    ## the satellites are NOT checked (detail says "verified on leader only"). validate-failed: the
-    ## request stays pending and is validated again only when the content on disk changes.
+    ## the satellites are NOT checked (detail says "verified on leader only"; "ok ... loaded on start
+    ## as leader" is written before icinga2's API is up: validated, not verified, the detail says so).
+    ## validate-failed: the request stays pending and is validated again only when the content on
+    ## disk changes (a detail starting with "transient:" means validate did not complete, timeout,
+    ## and is retried after a back-off). A request for a commit older than HEAD is loaded as HEAD and
+    ## answered with HEAD's commit id.
     ## reload-retrying n/RELOAD_MAX_FAILURES: interim, one per unverified reload, the request is
     ## still retried (not final); reload-failed is final. sync-timeout:
     ## the commit was not confirmed on the leader's node within RELOAD_SYNC_TIMEOUT (300 s); icinga2
     ## keeps its running config and the request stays pending (reloaded if the commit arrives later).
-    ## A requested reload waits until RELOAD_MIN_INTERVAL (120 s) has passed since the last verified
-    ## reload, so that the follower / satellites are not restarted while they copy the previous sync.
+    ## A requested reload waits until RELOAD_MIN_INTERVAL (120 s) has passed since the last reload
+    ## attempt, verified or not, so that the follower / satellites are not restarted while they copy
+    ## the previous sync.
     ## The follower and the satellites get the change through the Icinga2 config sync and restart
     ## themselves; nothing restarts them from outside (an external restart during that copy leaves
     ## api/zones half-copied, see README). Optional env: RELOAD_SYNC_TIMEOUT 300,
@@ -267,13 +272,14 @@ master:
     env: {}
     ## Restart the icinga2 container when the election reconcile loop (hung) stops writing its
     ## heartbeat. Also part of master.livenessProbe; not used with master.customLivenessProbe.
-    ## One reconcile pass may legitimately block for ~840s (zones_synced up to 4 git calls x 60 +
-    ## validate 300 + restart call 60 + verify 180 + host count 60; the promote pass runs the same
-    ## git calls in mark_requests_loaded instead), so keep maxHeartbeatAgeSeconds at least 2
-    ## minutes above that (fencing runs on its own thread).
+    ## One reconcile pass may legitimately block for ~1100s: up to 8 git calls x 60 (resolve_target
+    ## + zones_synced of a superseded request; the promote pass runs the same calls in
+    ## mark_requests_loaded) + validate 300 + program_start 10 + restart call 60 + verify ~193
+    ## (180 + the last poll) + host count 60. Keep maxHeartbeatAgeSeconds at least 2 minutes above
+    ## that (fencing runs on its own thread).
     livenessProbe:
       enabled: true
-      maxHeartbeatAgeSeconds: 1080
+      maxHeartbeatAgeSeconds: 1260
       initialDelaySeconds: 60
       periodSeconds: 30
       timeoutSeconds: 10
@@ -425,11 +431,12 @@ satellite:
   ##  - publishNotReadyAddresses: true keeps satellites that are not Ready (restarting,
   ##    crashlooping, on a dead node) in DNS. The zone watcher then lists a peer as soon as its pod
   ##    exists, also at startup, and icinga2-rebalance does not move hosts while a satellite
-  ##    restarts. REQUIRES the rebalance image with the satellite health check
-  ##    (rebalance.satelliteHealth): an older image takes the satellite list from DNS only, so it
+  ##    restarts. REQUIRES the SVTECH-Junos-Automation version with the satellite health check on
+  ##    the repo_automation volume (/opt/SVTECH-Junos-Automation, see README)
+  ##    (rebalance.satelliteHealth): an older version takes the satellite list from DNS only, so it
   ##    adds a new satellite before it runs and keeps the hosts of a zone whose satellites are all
   ##    broken, and those hosts are not checked.
-  ##  - false (default, safe with any rebalance image): only Ready satellites are in DNS. A peer
+  ##  - false (default, safe with any rebalance version): only Ready satellites are in DNS. A peer
   ##    that restarts leaves DNS but the zone watcher keeps it for removeAfterSeconds, so no reload;
   ##    a peer that is not Ready when a satellite starts is added by the watcher once Ready (one
   ##    guarded reload). Rebalance moves hosts away from a satellite that is not Ready (old
@@ -443,9 +450,10 @@ satellite:
   ## is removed. icinga2 is reloaded only when neither this satellite nor a master started less
   ## than reloadQuietSeconds ago (a master may be syncing config to it: an external restart during
   ## that copy leaves api/zones half-copied).
-  ## A master that does not answer counts as not quiet; a reload postponed for
-  ## reloadMaxPostponeSeconds is done anyway (WARNING), so a master that is down for good does not
-  ## block it for ever.
+  ## A master that does not answer counts as not quiet, but is ignored once the reload has been
+  ## postponed for reloadMaxPostponeSeconds (WARNING), so a master that is down for good does not
+  ## block it for ever. A master or the local icinga2 that started less than reloadQuietSeconds ago
+  ## (or a local icinga2 that does not answer) always postpones.
   zoneWatcher:
     removeAfterSeconds: 300
     reloadQuietSeconds: 60
@@ -493,8 +501,9 @@ rebalance:
   replicaCount: 1
   ## Which satellites icinga2-rebalance puts into the zone config. With
   ## satellite.headlessService.publishNotReadyAddresses DNS lists a crashlooping satellite too;
-  ## rebalance filters it with a TCP health check on the satellite API port (needs the rebalance
-  ## image with this logic, an older image ignores these values and uses DNS only):
+  ## rebalance filters it with a TCP health check on the satellite API port (needs the
+  ## SVTECH-Junos-Automation version with this logic on the repo_automation volume, an older version
+  ## ignores these values and uses DNS only):
   ##  - zoneDeadAfterSeconds: a zone without any healthy satellite for this long is removed and its
   ##    hosts move to the other zones (a single-satellite zone, odd replica count, or both
   ##    satellites of a zone broken). A broken satellite whose zone peer is healthy is kept:
