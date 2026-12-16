@@ -269,8 +269,8 @@ spec:
             timeoutSeconds: {{ .Values.master.livenessProbe.timeoutSeconds }}
             successThreshold: {{ .Values.master.livenessProbe.successThreshold }}
             failureThreshold: {{ .Values.master.livenessProbe.failureThreshold }}
-          {{- else if .Values.master.customLivenessProbe }}
-          livenessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.master.customLivenessProbe "context" $) | nindent 12 }}
+          {{- else if .Values.satellite.customLivenessProbe }}
+          livenessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.satellite.customLivenessProbe "context" $) | nindent 12 }}
           {{- end }}
 
           {{- if .Values.satellite.readinessProbe.enabled }}
@@ -286,8 +286,8 @@ spec:
             timeoutSeconds: {{ .Values.satellite.readinessProbe.timeoutSeconds }}
             successThreshold: {{ .Values.satellite.readinessProbe.successThreshold }}
             failureThreshold: {{ .Values.satellite.readinessProbe.failureThreshold }}
-          {{- else if .Values.master.customReadinessProbe }}
-          readinessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.master.customReadinessProbe "context" $) | nindent 12 }}
+          {{- else if .Values.satellite.customReadinessProbe }}
+          readinessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.satellite.customReadinessProbe "context" $) | nindent 12 }}
           {{- end }}
 
           {{- if .Values.master.resources }}
@@ -395,34 +395,38 @@ spec:
               echo $(( $(date +%s) - ${start%.*} ))
             }
 
-            # True when no master can be sending config to this satellite right now. Every master
-            # and the local icinga2 are checked (no early return), GUARD lists all reasons.
-            # $1 = normal: a master that does not answer is NOT quiet (it may be restarting and
-            # about to sync). $1 = force (after GUARD_MAX_POSTPONE): such a master is only logged,
-            # so one that is down for good does not block the reload for ever. A master or the
-            # local icinga2 that started less than QUIET seconds ago is not quiet in both modes,
-            # and so is a local icinga2 that does not answer. Masters first, this satellite last:
-            # the answer that decides is the freshest one when the restart follows.
+            # Returns 0 when no master can be sending config to this satellite right now, 1 (busy)
+            # when one can. Every master and the local icinga2 are checked (no early return), GUARD
+            # lists all reasons. $1 = normal: a master that does not answer is busy (it may be
+            # restarting and about to sync). $1 = force (after GUARD_MAX_POSTPONE): such a master
+            # is not busy, so one that is down for good does not block the reload for ever; the
+            # masters ignored this way are listed in IGNORED and NOT logged here: the caller
+            # logs them once per attempt (the forced check runs every 5 s while it is postponed, and
+            # again in reload_icinga2). A master or the local icinga2 that started less than QUIET
+            # seconds ago is busy in both modes, and so is a local icinga2 that does not answer.
+            # Masters first, this satellite last: the answer that decides is the freshest one when
+            # the restart follows.
             sync_quiet() {
-              local mode="${1:-normal}" up host quiet=0 reasons=""
+              local mode="${1:-normal}" up host busy=0 reasons="" ignored=""
               for host in $MASTER_HOSTS; do
                 if ! up=$(uptime_of "$host"); then
                   if [[ "$mode" == "force" ]]; then
-                    log "Master ${host%%.*} not answering, ignored (forced mode)"
+                    ignored+="${ignored:+, }${host%%.*}"
                   else
-                    reasons+="${reasons:+, }${host%%.*} not answering"; quiet=1
+                    reasons+="${reasons:+, }${host%%.*} not answering"; busy=1
                   fi
                 elif [[ $up -lt $QUIET ]]; then
-                  reasons+="${reasons:+, }${host%%.*} started ${up}s ago"; quiet=1
+                  reasons+="${reasons:+, }${host%%.*} started ${up}s ago"; busy=1
                 fi
               done
               if ! up=$(uptime_of localhost); then
-                reasons+="${reasons:+, }local icinga2 API not answering"; quiet=1
+                reasons+="${reasons:+, }local icinga2 API not answering"; busy=1
               elif [[ $up -lt $QUIET ]]; then
-                reasons+="${reasons:+, }local icinga2 started ${up}s ago"; quiet=1
+                reasons+="${reasons:+, }local icinga2 started ${up}s ago"; busy=1
               fi
               GUARD="$reasons"
-              return $quiet
+              IGNORED="$ignored"
+              return $busy
             }
 
             # $1 = force: the guard ignores masters that do not answer (postponed longer than
@@ -431,9 +435,10 @@ spec:
               # Checked again right before the restart: a master may have restarted while the
               # caller's check ran.
               if ! sync_quiet "${1:-normal}"; then
-                log "Reload postponed at the last check: ${GUARD}"
+                log "Reload postponed at the last check: ${GUARD}${IGNORED:+; not answering, ignored: ${IGNORED}}"
                 return 1
               fi
+              [[ -z "$IGNORED" ]] || log "Masters not answering, ignored (forced mode): ${IGNORED}"
               log "Reloading local icinga2 to pick up ${CONF_FILE} changes"
               if wget -q -T 60 -O /dev/null --no-check-certificate \
                   --header='Accept: application/json' --header="$AUTH_HEADER" --post-data='' \
@@ -500,7 +505,7 @@ spec:
                     log "WARNING: reload postponed for over ${MAX_POSTPONE}s (${NORMAL_GUARD}), reloading anyway (unreachable masters ignored)"
                     if reload_icinga2 force; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
                   else
-                    log "Reload postponed (forced mode): ${GUARD}"
+                    log "Reload postponed (forced mode): ${GUARD}${IGNORED:+; not answering, ignored: ${IGNORED}}"
                     sleep 5
                     continue
                   fi

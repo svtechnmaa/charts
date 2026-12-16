@@ -206,10 +206,10 @@ master:
     ## currentHealthy 0). Empty = do not render the field.
     unhealthyPodEvictionPolicy: AlwaysAllow
 
-  ## Custom Liveness probe
+  ## Custom Liveness probe (masters only, see satellite.customLivenessProbe)
   customLivenessProbe: {}
 
-  ## Custom Readiness probe
+  ## Custom Readiness probe (masters only, see satellite.customReadinessProbe)
   customReadinessProbe: {}
 
   ## Config-master election (files/scripts/election.py, ConfigMap "election")
@@ -249,21 +249,25 @@ master:
     ## /opt/zones.d/.reload-request "<epoch> <commit> <host>"; the leader waits until that commit
     ## and its .conf files reached its node (Syncthing), the content is stable and valid, reloads +
     ## verifies, and writes /opt/zones.d/.reload-result
-    ## "<commit> ok|validate-failed|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>".
+    ## "<commit> ok|validate-failed|validate-retrying|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>".
     ## ok: the leader reloaded and was verified (program_start changed, host count); the follower and
     ## the satellites are NOT checked (detail says "verified on leader only"; "ok ... loaded on start
     ## as leader" is written before icinga2's API is up: validated, not verified, the detail says so).
-    ## validate-failed: the request stays pending and is validated again only when the content on
-    ## disk changes (a detail starting with "transient:" means validate did not complete, timeout,
-    ## and is retried after a back-off). A request for a commit older than HEAD is loaded as HEAD and
-    ## answered with HEAD's commit id.
+    ## "ok ... already loaded, not restarted": the commit (with this exact content) was loaded by an
+    ## earlier request, e.g. a superseded one answered as HEAD; reload-master always restarts.
+    ## validate-failed: the config does not validate; the request stays pending and is validated
+    ## again only when the content on disk changes. validate-retrying: interim (not final), `icinga2
+    ## daemon --validate` did not complete (timeout, cannot run, killed, failed without a config
+    ## error); the request is retried after a back-off. A request for a commit older than HEAD is
+    ## loaded as HEAD and answered with HEAD's commit id.
     ## reload-retrying n/RELOAD_MAX_FAILURES: interim, one per unverified reload, the request is
     ## still retried (not final); reload-failed is final. sync-timeout:
     ## the commit was not confirmed on the leader's node within RELOAD_SYNC_TIMEOUT (300 s); icinga2
     ## keeps its running config and the request stays pending (reloaded if the commit arrives later).
     ## A requested reload waits until RELOAD_MIN_INTERVAL (120 s) has passed since the last reload
     ## attempt, verified or not, so that the follower / satellites are not restarted while they copy
-    ## the previous sync.
+    ## the previous sync. The retries of a promote whose restart was sent but not verified wait
+    ## RELOAD_MIN_INTERVAL too (a promote that sent no restart, and the first promote, do not).
     ## The follower and the satellites get the change through the Icinga2 config sync and restart
     ## themselves; nothing restarts them from outside (an external restart during that copy leaves
     ## api/zones half-copied, see README). Optional env: RELOAD_SYNC_TIMEOUT 300,
@@ -273,13 +277,16 @@ master:
     ## Restart the icinga2 container when the election reconcile loop (hung) stops writing its
     ## heartbeat. Also part of master.livenessProbe; not used with master.customLivenessProbe.
     ## One reconcile pass may legitimately block for ~1100s: up to 8 git calls x 60 (resolve_target
-    ## + zones_synced of a superseded request; the promote pass runs the same calls in
+    ## 2 + zones_synced of a superseded request 6; the promote pass runs the same calls in
     ## mark_requests_loaded) + validate 300 + program_start 10 + restart call 60 + verify ~193
-    ## (180 + the last poll) + host count 60. Keep maxHeartbeatAgeSeconds at least 2 minutes above
-    ## that (fencing runs on its own thread).
+    ## (180 + the last poll) + host count 60. The 8 calls assume at most 1000 .conf paths per
+    ## git chunk of the status / diff calls (more paths add one call per further 1000). Keep
+    ## maxHeartbeatAgeSeconds at least 2 minutes above that (fencing runs on its own thread).
+    ## Raise maxHeartbeatAgeSeconds when you raise VALIDATE_TIMEOUT, GIT_TIMEOUT or
+    ## RELOAD_VERIFY_TIMEOUT in election.env: it does not follow them.
     livenessProbe:
       enabled: true
-      maxHeartbeatAgeSeconds: 1260
+      maxHeartbeatAgeSeconds: 1320
       initialDelaySeconds: 60
       periodSeconds: 30
       timeoutSeconds: 10
@@ -469,6 +476,15 @@ satellite:
     timeoutSeconds: 10
     successThreshold: 1
     failureThreshold: 6
+
+  ## Custom Liveness probe of the satellites. Used when master.livenessProbe.enabled is false (the
+  ## satellites have no livenessProbe values of their own and follow that switch); it does not
+  ## fall back to master.customLivenessProbe
+  customLivenessProbe: {}
+
+  ## Custom Readiness probe of the satellites. Used when satellite.readinessProbe.enabled is false
+  ## (it does not fall back to master.customReadinessProbe)
+  customReadinessProbe: {}
   affinity:
     podAntiAffinity:
       requiredDuringSchedulingIgnoredDuringExecution:

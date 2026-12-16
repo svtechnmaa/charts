@@ -64,7 +64,7 @@ the other nodes restart themselves after they received the sync.
   restarts the masters. It writes `/opt/zones.d/.reload-request` (`<epoch> <commit> <host>`); the
   config master waits until that commit reached its node (Syncthing), validates, restarts itself,
   verifies the running hosts and writes `/opt/zones.d/.reload-result`
-  (`<commit> ok|validate-failed|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>`).
+  (`<commit> ok|validate-failed|validate-retrying|reload-retrying|reload-failed|sync-timeout <time> <pod> <detail>`).
   Tools that need the result read that file. See `master.election` in values.yaml.
     - `ok`: the config master reloaded and was verified (`program_start` changed, host count). The
       follower and the satellites are NOT checked (the detail says `verified on leader only`); they
@@ -72,14 +72,18 @@ the other nodes restart themselves after they received the sync.
       written when the config master starts icinga2 with a validated config, before its API is up;
       it is validated but not verified, and the detail says so (`not verified: icinga2 was
       starting`). A request for a commit older than HEAD is loaded as HEAD (the commit contains
-      it) and its result names the HEAD commit.
+      it) and its result names the HEAD commit. `ok ... already loaded, not restarted`: that
+      commit, with exactly that content, is already running (a superseded request was answered
+      as HEAD before the request of HEAD itself arrived); `reload-master` always restarts.
     - `validate-failed`: the config does not validate (detail: the first `critical/config` lines).
       The request stays pending and is validated again only when the content on disk changes; a
-      new commit is a new request. A detail starting with `transient:` means `icinga2 daemon
-      --validate` did not complete (timeout, cannot run): it says nothing about the config and is
-      retried after a back-off.
+      new commit is a new request.
+    - `validate-retrying`: interim (not final), `icinga2 daemon --validate` did not complete
+      (timeout, cannot run, killed by a signal, or failed without a `critical/config` line such as
+      a full disk): it says nothing about the config. The request is retried after a back-off, so
+      a waiting tool must keep waiting, like with `reload-retrying`.
     - `reload-retrying n/3`: interim, written after each unverified reload attempt; the request is
-      still retried, so a waiting tool must not treat it as final (it may fail early on it).
+      still retried, so a waiting tool must not treat it as final: it keeps waiting.
       `reload-failed` is final (after `RELOAD_MAX_FAILURES`, usually about 10-15 minutes:
       3 attempts, each = validate (up to 300 s, normally seconds) + restart call (up to 60 s) + verify
       (up to 180 s) + host count (up to 60 s), plus 2 waits of `RELOAD_MIN_INTERVAL` (120 s) between
@@ -89,15 +93,30 @@ the other nodes restart themselves after they received the sync.
       revision in its place) and the request stays pending.
   Requested reloads, including retries of an unverified one, are at least `RELOAD_MIN_INTERVAL`
   (120 s) apart, so a second commit does not restart the follower / satellites while they still
-  copy the previous sync. A request is only confirmed when the files of the commit itself are on
-  its node unmodified, and files that the commit or an earlier unloaded one deleted are gone. A
-  tracked file of an earlier commit that differs from HEAD does not block (WARNING
-  `tracked file of an earlier commit differs from HEAD, not blocking`, also added to the `ok`
-  detail).
+  copy the previous sync; the retries of a promote whose restart was sent but not verified wait
+  that long too (the first promote and a promote that sent no restart are not delayed). A request
+  is only confirmed when the files of the commit itself are on its node unmodified, and files
+  that the commit or an earlier unloaded one deleted are gone (also a file that an earlier commit
+  added and a later one deleted). "Earlier" means every commit after the last one this config
+  master loaded, taken from the commits and not from their net diff (a change that a later commit
+  reverted is checked too); after a restart or failover the base is the commit of
+  `.reload-result` when its status is `ok`. Without either (no result file, garbled, or the
+  commit is not an ancestor) only the files of the requested commit are checked: an earlier,
+  never loaded commit is then not looked at. A tracked file of such an earlier commit that
+  differs from HEAD blocks while it still has a version that one of those commits replaced (it is
+  in transit: Syncthing has not delivered it yet; the request waits, `sync-timeout` applies), and
+  only warns when it matches none of them (edited locally: WARNING `tracked file of an earlier
+  commit differs from HEAD, not blocking`, also added to the `ok` detail). A git error while
+  checking is never treated as confirmed.
+  Running the hook without a commit (by hand, or icinga2-rebalance with
+  `REBALANCE_RELOAD_ON_MASTER_CHANGE=true`) no longer forces a restart when the commit and the
+  content are unchanged since the last verified load (`ok ... already loaded, not restarted`);
+  use `reload-master` to force one.
 - `reload-master` (in the master pods) no longer restarts anything: it writes a `.reload-request`
-  (`<epoch> <commit> <pod>-manual`) and waits up to 900 s for a new `.reload-result` line (one that
+  (`<epoch> <commit> <pod>-manual`) and waits up to 1800 s for a new `.reload-result` line (one that
   differs from the line before the request) that names the commit or a descendant (exit 0 `ok`,
-  1 any other result, 2 no result). `sync-timeout` also exits 1 although the request stays
+  1 any other final result, 2 nothing final in time: it prints the last `reload-retrying` /
+  `validate-retrying` line, or says that no result arrived and the request stays pending). `sync-timeout` also exits 1 although the request stays
   pending and is reloaded when the commit arrives later (check `.reload-result` again then).
   Config-change reloads of the config master go through election.py. `reload` and
   `reload-satellite` still restart icinga2 directly (manual tools, they print a WARNING; not for
@@ -158,6 +177,11 @@ the other nodes restart themselves after they received the sync.
   members are left unchanged while the pod's own DNS name does not resolve (DNS outage). The API
   credentials are sent as an `Authorization` header; the certificate is not verified (the sidecar
   has no CA mounted, localhost does not match the certificate).
+- `satellite.customLivenessProbe` / `satellite.customReadinessProbe` (new, default `{}`): the
+  satellites no longer use `master.customLivenessProbe` / `master.customReadinessProbe`. Anyone
+  who relied on that fallback for the satellites must now set `satellite.customLivenessProbe` /
+  `satellite.customReadinessProbe`; the precedence is unchanged (the built-in probe when
+  enabled, else the custom one).
 - `satellite.headlessService.publishNotReadyAddresses` (default `false`): `true` keeps restarting
   or crashlooping satellites in the DNS of `icinga2-satellite-headless`, so neither the zone
   watcher nor icinga2-rebalance reacts to a satellite restart. Enable it only with a
@@ -169,18 +193,30 @@ the other nodes restart themselves after they received the sync.
   `/opt/SVTECH-Junos-Automation/module_utils/icinga2_rebalance.py` from the repo_automation volume
   (`automation-repo-volume`, mounted at `/opt/SVTECH-Junos-Automation`). The `preparation` chart
   (`init-repo` Job) copies the repo from its image into that volume only when the `completed`
-  marker is missing. To update: either ship a new preparation image, delete
-  `/opt/SVTECH-Junos-Automation/completed` on the volume and rerun the preparation Job, or update
-  the files on the volume directly. Then restart the pod:
-  `kubectl rollout restart deployment/<release>-icinga2-rebalance` (the name is
-  `<fullname>-rebalance`).
+  marker is missing. By default both orders (new chart first or new SVTECH-Junos-Automation
+  first) are compatible; the order only matters for `publishNotReadyAddresses=true`. Rollout
+  order:
+    1. Bring the repo_automation volume to a version with SVTECH-Junos-Automation#97: either edit
+       the files on the volume directly, or set the new image in the `preparation` chart, delete
+       `/opt/SVTECH-Junos-Automation/completed` on the volume (e.g. with `kubectl exec` in the
+       icinga2-rebalance pod) and `helm upgrade` the stack release that contains the preparation
+       chart. The `init-repo` Job is removed 120 s after it finished
+       (`ttlSecondsAfterFinished`), so the upgrade creates it again; if it still exists,
+       `kubectl delete job init-repo -n <namespace>` first.
+    2. Restart the pod: `kubectl rollout restart deployment/<release>-icinga2-rebalance` (the
+       name is `<fullname>-rebalance`).
+    3. Upgrade this chart.
+    4. Compare the host counts of the follower and of each satellite with the leader (API
+       `/v1/objects/hosts?attrs=name`).
+    5. Only then set `satellite.headlessService.publishNotReadyAddresses=true`.
 
 ### Monitoring config reloads
 
 - `/opt/zones.d/.reload-result` (`<commit> <status> <time> <pod> <detail>`) is the outcome of the
   last request; statuses: `ok`, `reload-retrying`, `reload-failed`, `validate-failed`,
-  `sync-timeout`. A request is pending while there is no result for it yet, or its result is
-  `sync-timeout`, `validate-failed` or `reload-retrying`; `ok` and `reload-failed` are final. A
+  `validate-retrying`, `sync-timeout`. A request is pending while there is no result for it yet,
+  or its result is `sync-timeout`, `validate-failed`, `validate-retrying` or `reload-retrying`;
+  `ok` and `reload-failed` are final. A
   result belongs to the request if it names the requested commit (or a descendant) and was written
   after the request. A new `.reload-request` for the same commit (e.g. from `reload-master`) is
   pending again until a new result is written.
@@ -191,8 +227,12 @@ the other nodes restart themselves after they received the sync.
   `Content still not ready after STARTUP_MAX_WAIT` (ERROR, the master starts as
   leader-no-content), `Leader reload NOT verified` (ERROR), `Follower reload NOT verified`
   (ERROR), `Config validation FAILED` (ERROR, promote), `Requested reload: validate did not
-  complete` and `Config validation did not complete` (ERROR, transient: timeout or icinga2 could
-  not run, retried after a back-off), `tracked file of an earlier commit differs from HEAD, not
+  complete` and `Config validation did not complete` (ERROR, transient: timeout, icinga2 could
+  not run, or it failed without a `critical/config` line; retried after a back-off), `Cannot
+  prepare symlink` (ERROR), `Reload request waits for zones.d content` (ERROR when a Syncthing
+  conflict copy exists, otherwise INFO), `Follower got .authoritative markers again` (ERROR),
+  the exceptions `Reconcile iteration failed`, `Failed to remove symlink during fencing`,
+  `Fence check failed` and `Leader election loop crashed` (ERROR with a traceback), `tracked file of an earlier commit differs from HEAD, not
   blocking` (WARNING), `Lease lost: result` (WARNING, a result was not written because the node
   is no longer the config master) and `Syncthing conflict copy ignored` (WARNING).
 - A master pod that stays not Ready with `leader without zones.d (leader-no-content)` in the

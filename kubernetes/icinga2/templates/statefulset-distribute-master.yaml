@@ -196,9 +196,12 @@ spec:
             # leader pushes the config sync leaves its api/zones half-copied. Recover a broken
             # follower with `kubectl delete pod`. Quoted heredoc: no credentials, nothing to expand.
             # Exit: 0 ok, 1 any other result (validate-failed, reload-failed, sync-timeout),
-            # 2 no result within 900 s. reload-retrying is not final: the wait goes on. sync-timeout
-            # also exits 1 although election.py keeps the request pending and reloads when the
-            # commit arrives later (read .reload-result again then).
+            # 2 no final result within 1800 s. reload-retrying and validate-retrying are not final:
+            # the wait goes on. 1800 s covers a reload in flight plus one full attempt
+            # (RELOAD_MIN_INTERVAL + validate + reload/verify); retries at the maximum timeouts
+            # take longer and end here with exit 2 "still in progress". sync-timeout also exits 1 although
+            # election.py keeps the request pending and reloads when the commit arrives later (read
+            # .reload-result again then).
             cat << 'EOF' > /usr/bin/reload-master
             #!/bin/bash
             REPO=/opt/zones.d
@@ -211,9 +214,9 @@ spec:
               echo "Cannot write $REPO/.reload-request"
               exit 1
             fi
-            echo "Reload requested for commit $COMMIT, waiting for the config master (up to 900s)..."
+            echo "Reload requested for commit $COMMIT, waiting for the config master (up to 1800s)..."
             last=""
-            for i in $(seq 1 180); do
+            for i in $(seq 1 360); do
               sleep 5
               line=$(head -n 1 "$RESULT" 2>/dev/null)
               [[ -n "$line" && "$line" != "$BEFORE" ]] || continue
@@ -221,11 +224,17 @@ spec:
               [[ "$r_commit" == "$COMMIT" ]] || git -c safe.directory='*' -C "$REPO" merge-base --is-ancestor "$COMMIT" "$r_commit" 2>/dev/null || continue
               case "$r_status" in
                 ok) echo "$line"; exit 0 ;;
-                reload-retrying) [[ "$line" == "$last" ]] || echo "$line"; last="$line" ;;
+                reload-retrying|validate-retrying) [[ "$line" == "$last" ]] || echo "$line"; last="$line" ;;
                 *) echo "$line"; exit 1 ;;
               esac
             done
-            echo "No result for commit $COMMIT after 900s (is there a config master? see the election logs)"
+            # last only holds an interim line of this request: it is set after the result line
+            # differed from BEFORE and named this commit (or a descendant).
+            if [[ -n "$last" ]]; then
+              echo "Still in progress after 1800s, last state: $last"
+            else
+              echo "No result for commit $COMMIT after 1800s; the request stays pending (waiting for Syncthing or a reload in progress? see the election logs of the config master)"
+            fi
             exit 2
             EOF
 
