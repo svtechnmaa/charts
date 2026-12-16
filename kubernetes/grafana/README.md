@@ -1,33 +1,34 @@
-# Grafana
+# Grafana Helm chart
 
-This chart deploys Grafana and an optional GDG import Job. Configure application
-login and the database connection separately; they are different accounts.
+This chart deploys Grafana and initializes organization-specific dashboards,
+datasources, and library panels from `grafana-entities`.
 
-## Admin password choices
+Grafana login and database access use separate accounts. Set the admin username
+through `global.authenUsers.grafana.user` or `grafanaConfig.auth.username`.
+
+## Admin credentials
 
 | Choice | `grafanaConfig.auth` |
 | --- | --- |
-| Auto-generate on first install | Empty `password` and `existingSecret`; creates `<fullname>-admin`. |
-| Supply initial password | Nonempty `password`, empty `existingSecret`. |
-| Reference a Secret | Nonempty `existingSecret`, with `existingSecretPasswordKey` matching its key. |
+| Generate a password on first install | Leave `password` and `existingSecret` empty. The chart creates `<fullname>-admin`. |
+| Supply an initial password | Set `password` and leave `existingSecret` empty. |
+| Use an existing Secret | Set `existingSecret` and `existingSecretPasswordKey` to a Secret and key in the release namespace. |
 
-External references take precedence over password input. Managed Secrets reuse
-stored passwords on cluster-backed upgrades, even when a new password is supplied.
-Offline `helm template` cannot look up that stored value. Secret references must
-exist in the same namespace. For an existing Grafana database, use its current
-admin password: startup settings do not rotate an account already stored in SQL.
+An external Secret takes precedence over `password`. For a managed Secret, an
+existing password is preserved on cluster-backed upgrades, even if values
+contain a different password. Offline `helm template` cannot read that stored
+value. The admin username must be nonempty; an empty managed password is
+generated as 32 characters on first install. Grafana startup settings do not
+change the password of an account already stored in its database. When using an
+existing Grafana database, supply that account's current password.
 
 ## Database credentials
 
-Use `grafanaConfig.database.auth.existingSecret` for a pre-created DB credential.
-Alternatively clear that reference and supply `database.auth.password` matching
-the existing DB user. This does not create the SQL account or schema, and does
-not provide the admin-password auto-generation workflow for database users.
-Without a DB Secret reference, the supplied password is stored as `DB_PASSWORD`
-(or `database.auth.existingSecretPasswordKey`) in the same chart-managed
-`<fullname>-admin` Secret as the admin credential. Pods always use `secretKeyRef`.
-An empty DB password without a Secret reference fails rendering. Existing stored
-DB passwords are reused; changing values alone does not rotate the DB account.
+Set the connection under `grafanaConfig.database`, including `mysqlHost`,
+`mysqlPort`, and `mysqlDB`. Set `grafanaConfig.database.auth.username` and either
+`auth.existingSecret` with `auth.existingSecretPasswordKey`, or `auth.password`
+matching the existing database user. The chart does not create the SQL account
+or schema. An empty password without an external Secret fails rendering.
 
 If admin authentication uses an external Secret, the chart-managed Secret holds
 only the fallback DB password; the external admin Secret is not modified. If
@@ -35,39 +36,83 @@ both passwords are external, `<fullname>-admin` still holds the renderer token u
 `renderer.auth.existingSecret` is set or rendering is off. Only then is no managed
 auth Secret created. Admin and DB keys must differ when both are stored in the managed Secret.
 
-The connection keys are under `grafanaConfig.database`, including `mysqlHost`,
-`mysqlPort`, and `mysqlDB`.
+## Configuration
 
-## GDG initialization
+| Key | Purpose |
+| --- | --- |
+| `gitsync.enabled` | Enables the Grafana init Job. |
+| `gitsync.mode` | `git` uses git-http; `github` reads GitHub directly. |
+| `gitsync.git.url` | Destination Git URL in `git` mode. |
+| `gitsync.git.auth` | Existing git-http Secret and its username/password keys. |
+| `gitsync.github.url` | GitHub source URL; also used when a branch is missing on git-http. |
+| `gitsync.organizations[]` | Shared by the selected mode; each entry has `org`, `branch`, `path[]`, and optional `write`. |
+| `gitsync.secureFiles` | Shared initial datasource credentials, keyed by datasource name. |
+| `grafanaEntities.image` | Entities image; must contain `git` and `yq` v4. |
+| `grafanaConfig.auth` | Grafana admin username/password or existing Secret. |
+| `grafanaConfig.database` | MariaDB/MySQL connection and credentials. |
+| `grafanaConfig.subPath` | Grafana URL prefix used by all init Job API calls; empty for root. |
+| `global.github.fg_token` | GitHub source access and GitHub-mode Git Sync token. |
 
-`gdgConfig.runInitDataJob` enables import using the configured GDG context/content.
-The Deployment and GDG Job read the same admin Secret. The importer file has an
-empty password; the Job supplies `GDG_CONTEXTS__MAIN__PASSWORD` and
-`GDG_CONTEXTS__MAIN__USER_NAME` from the configured credentials.
+Changing `gitsync.mode` or its URL requires a full Helm upgrade so the Grafana
+Deployment receives the new Git host and TLS setting. Rendering or applying only
+the init Job leaves the running Grafana Pod unchanged. The Job checks these
+settings when `/api/admin/settings` is accessible; otherwise it logs a warning.
+The active URL supplies the allowed Git host automatically. HTTP enables
+`GF_PROVISIONING_ALLOW_INSECURE`; HTTPS disables it. When changing mode or URL,
+migrate existing Repository resources that still use the previous host.
 
-## Compatibility and upgrade notes
+The chart accepts legacy `global.adminUser` and `global.adminPassword`.
+For username and initial password independently, a nonempty
+`global.authenUsers.grafana.*` takes precedence, followed by a nonempty legacy
+`global.admin*`, then `grafanaConfig.auth.*`. Existing managed passwords and
+external Secret references take precedence over initial password values.
+Remove legacy keys when moving to local auth values. If switching from an
+external to a managed admin Secret against an initialized Grafana database,
+provide the account's current password; generating a new Secret does not
+change its password in SQL.
 
-Legacy `global.adminUser` / `global.adminPassword` remain accepted temporarily.
-For username and initial password independently, precedence is nonempty
-`global.authenUsers.grafana.*`, then nonempty legacy `global.admin*`, then local
-`grafanaConfig.auth.*`. Remove legacy keys when moving to local auth fields.
-External Secret references and already stored managed passwords take priority
-for passwords. Supply the credentials of the account already stored in an
-existing Grafana database; changing values alone does not rotate that account.
+Example:
 
-A managed Secret containing only the DB key can gain an admin key: the chart uses
-the configured password, or generates 32 characters when empty. An existing empty
-admin key fails explicitly rather than silently deploying an empty password.
-If the Grafana database is already initialized, supply its current password when
-switching from external to managed auth; generating a Secret does not change the
-account stored in SQL. GDG uses that same credential.
+```yaml
+gitsync:
+  enabled: true
+  mode: git
+  organizations:
+    - org: Main
+      branch: main
+      path: [nmaa, itim]
+      write: true
+  git:
+    url: http://git-http:8080/git/grafana-entities.git
+    auth:
+      existingSecret: git-http-auth
+      usernameKey: username
+      passwordKey: password
+  github:
+    url: https://github.com/example/grafana-entities.git
+  secureFiles:
+    audit-config:
+      user: example-user
+      password: example-password
+```
+
+Keep credential values in a private values overlay. The chart renders
+`secureFiles` into a Kubernetes Secret, and only `datasource-init` imports its
+keys through `envFrom`. A Job rendered alone without `secureFiles` can still
+consume an existing datasource Secret; if the Secret is absent, the Job starts
+without credential variables. A full Helm upgrade without `secureFiles` removes
+the chart-managed Secret. Datasource YAML may use
+`$__env{GF_DS_AUDIT_CONFIG_PASSWORD}`. The Job
+resolves the placeholder before calling Grafana's API. Missing credential
+variables produce an unauthenticated datasource and a warning; a plugin that
+requires credentials may still reject it.
 
 ## Local and external rendering services
 
-`renderer.enabled` and `chrome.enabled` control deployment of local containers.
-Their `url` settings independently select the service used by Grafana. Set
-`enabled: false` and supply a reachable URL to use a shared/external service.
-To disable an integration entirely, also clear its URL:
+`renderer.enabled` and `chrome.enabled` control their local containers and
+Services. `renderer.url` and `chrome.url` independently configure the endpoints
+used by Grafana. To use shared services, disable the local containers and set
+reachable URLs. To disable an integration, also clear its URL:
 
 ```yaml
 renderer:
@@ -78,8 +123,49 @@ chrome:
   url: ""
 ```
 
-Leaving the default URL while disabling the local component requires another
-service at that address. Beside that, `chrome.resources` configures the local Chrome container.
+Leaving a default URL while disabling its local container requires another
+service at that address. `chrome.resources` configures the local Chrome
+container.
+
+The current chart sets Grafana's `GF_RENDERING_RENDERER_TOKEN` and the local
+renderer sidecar's `AUTH_TOKEN` from the configured Grafana admin password
+Secret key. It does not support the separate `renderer.auth.*` values described
+in older chart revisions. If using an external renderer, configure its token to
+match this value.
+
+## Init flow
+
+1. In `git` mode, missing git-http `main` is seeded once from the entities image.
+   Existing `main` is retained. A missing organization branch is fetched from
+   GitHub and pushed to git-http under the same name. If GitHub is reachable but
+   confirms that branch is absent, the Job creates the branch from the entities
+   image's local `main` commit and logs the source SHA. The same fallback applies
+   when GitHub cannot be reached due to a network error; authentication, TLS, and
+   other source errors still fail the Job. GitHub mode requires the selected
+   branch to exist on GitHub and never pushes to git-http. No organization branch
+   is promoted to `main` or `upstream`.
+2. The entities initContainer exports the selected commit for each organization
+   into a separate directory on a shared `emptyDir` volume, then converts its
+   datasource YAML files to JSON with `yq` for the API worker.
+3. The organizations initContainer ensures each Grafana organization exists.
+4. Three Job containers run concurrently. `gitsync-init` configures dashboard
+   Git Sync for `<path>/dashboards`; `datasource-init` creates missing
+   datasources from `<path>/datasources/*.yaml` via Grafana API; `library-init`
+   creates or updates `<path>/libraryelements/**/*.json` through Grafana API.
+   Library panels removed from Git remain in Grafana until deleted in the UI.
+
+Datasource files contain a YAML list with one or more entries. The Job selects
+existing datasources by UID or name and never updates them, so UI edits and
+credentials remain intact on reruns. Credential changes in `secureFiles` apply
+only to newly created datasources in a new Job Pod. Multiple new organizations
+share the same `secureFiles` values; credentials can then be edited separately
+in Grafana. The Job creates the first datasource declared with `isDefault: true`
+before the others so Grafana does not select a different initial default. If
+multiple files declare defaults, later ones are created as non-default and the
+Job logs this choice. If a different default already exists, the Job leaves it
+unchanged and logs the conflict. Without an explicit default, Grafana may
+select the first datasource created in a new organization. After processing
+each organization, the Job reads Grafana's API and logs its actual default.
 
 ## Renderer token
 
@@ -123,32 +209,37 @@ flat and make gdg 0.9 panic; with gdg 0.7 the files are left untouched.
 
 ## Standalone values
 
-Save this as a private overlay and replace the DB Secret with your own:
+For a Grafana installation without Git Sync, save a private values overlay.
+Replace the database Secret reference with one that exists in the release
+namespace:
 
 ```yaml
 grafanaConfig:
   auth:
     username: admin
-    password: "" # Initial login: generate if empty, or supply a password.
-    existingSecret: ""
-    existingSecretPasswordKey: GF_SECURITY_ADMIN_PASSWORD
+    password: "" # Generate on first install, or supply the existing account password.
   database:
     mysqlHost: mariadb
     mysqlPort: 3306
     mysqlDB: grafana
     auth:
       username: grafana
-      password: ""
       existingSecret: database-auth
       existingSecretPasswordKey: grafana-password
   subPath: /grafana
-gdgConfig:
-  runInitDataJob: false # Enable after configuring the desired import content.
+gitsync:
+  enabled: false
 ```
 
-Run from the charts repository:
+From the charts repository, run `helm upgrade --install grafana
+./kubernetes/grafana -n <namespace> -f <private-values.yaml>`.
 
-```sh
-helm upgrade --install grafana .
-kubectl get pods,svc
+## Verify
+
+```bash
+helm lint --strict . --set global.authenUsers.grafana.user=example-admin
+helm template nmaa . --set global.authenUsers.grafana.user=example-admin
+kubectl logs job/grafana-init -c grafana-entities
+kubectl logs job/grafana-init -c datasource-init
+kubectl logs job/grafana-init -c library-init
 ```
