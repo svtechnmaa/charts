@@ -1,4 +1,39 @@
+{{- if and .Values.loki.enabled .Values.lokiNetworkPolicy.enabled }}
+# Standalone Loki has no authentication: only Aegis Core/Agent pods and the
+# listed operator peers may reach it, and only over HTTP. Its gRPC port serves
+# the pod itself. Needs a NetworkPolicy-enforcing CNI.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aegis.loki.fullname" . }}-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-loki
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aegis.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: aegis-loki
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $component := list "aegis-core" "aegis-agent" }}
+        - podSelector:
+            matchLabels:
+              {{- include "aegis.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ $component }}
+        {{- end }}
+        {{- with .Values.lokiNetworkPolicy.operatorPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+{{- end }}
 {{- if and .Values.lokiHa.enabled .Values.lokiNetworkPolicy.enabled }}
+---
 {{- include "aegis.loki.validate" . }}
 {{- $sub := index .Subcharts "lokiHa" }}
 {{- $haName := include "loki.name" $sub }}

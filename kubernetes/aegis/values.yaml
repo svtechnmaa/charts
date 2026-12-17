@@ -1,8 +1,16 @@
 # =============================================================================
 # Aegis Helm Chart — Default Values
 # =============================================================================
-# Override sensitive fields (passwords, tokens) via --set or a sealed-secrets
-# values file.  NEVER commit credentials into this file.
+# Credentials: for production, create a Kubernetes Secret and point the
+# existing* keys at it. Inline values (password, agentToken, secretKey,
+# clientSecret) also work: the chart puts them in its own Secrets, never in the
+# pod spec, but they stay in your values and in the Helm release record.
+# NEVER commit credentials into this file.
+#
+# values.schema.json checks deployment-critical keys (replica counts, ports,
+# service types, traffic policies, persistence, feature flags, agent.kind,
+# ui.basePath) before anything reaches the cluster. Types are strict: write
+# `port: 8000` and `enabled: true` unquoted. db.port is the exception: a string.
 # =============================================================================
 
 nameOverride: ""
@@ -35,7 +43,7 @@ core:
     port: "3306"
     name: "aegis"
     user: ""         # Required
-    password: ""     # Required — inject via --set or external secret
+    password: ""     # Required unless existingPassword.name is set (preferred)
     # Source the database password from a pre-existing Kubernetes Secret instead of the
     # plaintext password above. When name is set it takes precedence over password.
     existingPassword:
@@ -63,7 +71,7 @@ core:
   secretKey: ""
   # Source SECRET_KEY from a pre-existing Kubernetes Secret instead of the plaintext
   # secretKey above. When name is set it takes precedence over secretKey (recommended
-  # for production so the signing key never lands in the rendered manifest / Helm release).
+  # for production so the signing key never lands in Helm values or the Helm release).
   existingSecretKey:
     name: ""            # Secret name (empty = use the plaintext core.secretKey value)
     key: "SECRET_KEY"   # Key within that Secret holding the signing key
@@ -91,7 +99,7 @@ core:
     enabled: false
     name: "SSO"                       # Button label
     clientId: ""
-    clientSecret: ""                  # Sensitive — inject via --set or a sealed secret
+    clientSecret: ""                  # Sensitive — prefer existingClientSecret below
     # Source the OIDC client secret from a pre-existing Kubernetes Secret instead of the
     # plaintext clientSecret above. When name is set it takes precedence over clientSecret.
     existingClientSecret:
@@ -146,13 +154,13 @@ core:
     enabled: true
     size: 5Gi
     storageClass: "" # Leave empty to use the cluster default StorageClass
-    accessMode: ReadWriteOnce
+    accessMode: ReadWriteOnce   # or ReadWriteMany / ReadWriteOncePod
     # Set to the name of a pre-existing PVC to skip creation and bind directly.
     existingClaim: ""
 
   service:
     type: ClusterIP
-    port: 8000
+    port: 8000   # Service port only; Core always listens on 8000
     # "Cluster" (default) load-balances intra-cluster callers (e.g. the UI
     # pod) across any ready core pod. "Local" only routes to a core pod on
     # the SAME node as the caller and drops the connection if there isn't
@@ -276,7 +284,10 @@ core:
 ui:
   replicaCount: 1
 
-  # Sub-path the app is served under. Must start AND end with a slash.
+  # Sub-path the app is served under. Must start AND end with a slash; each
+  # segment may contain only letters, digits, "-" and "_". Anything else (e.g.
+  # "/aegis", "/aegis//" or "") is rejected by values.schema.json, not normalized.
+  # Unlike core.rootPath, which takes the same path WITHOUT the trailing slash.
   # Example: "/aegis/" serves the app at https://<host>/aegis/ instead of the
   # root. Changing this only re-renders the nginx ConfigMap (and rolls the UI
   # pod) — NO image rebuild is required.
@@ -301,7 +312,7 @@ ui:
 
   # Self-signed TLS certificate generated at pod start via openssl initContainer
   openssl:
-    image: mirror.gcr.io/alpine/openssl:latest
+    image: mirror.gcr.io/alpine/openssl:3.5.10
 
   # Must match ui.securityContext's uid/gid: openssl writes nginx.key as this
   # user with restrictive 0600 permissions, and the main container (that same
@@ -420,7 +431,7 @@ loki:
     maxEntriesLimitPerQuery: 10000
 
   service:
-    type: ClusterIP
+    type: ClusterIP   # the only accepted type: Loki has no authentication
     httpPort: 3100
     grpcPort: 9096
     # Same idea as core.service.internalTrafficPolicy — see there for the
@@ -479,13 +490,15 @@ lokiHa:
   # The chart rejects HA identities that collide with standalone/Aegis names.
   nameOverride: loki-ha
 
-# NetworkPolicies for the HA store (rendered only with lokiHa.enabled). The
-# Gateway admits Core/Agent pods plus the operator sources below; every other
-# HA component admits only HA peers (incl. memberlist 7946). Egress is not
-# restricted (DNS/S3). Requires a CNI that enforces NetworkPolicy.
+# NetworkPolicies for Loki, which has no authentication. Standalone Loki and the
+# HA Gateway admit this release's Core/Agent pods plus the operator sources
+# below; every other HA component admits only HA peers (incl. memberlist 7946).
+# Egress is not restricted (DNS/S3). Requires a CNI that enforces NetworkPolicy;
+# without one the policy has no effect. Must stay enabled while Loki is deployed.
 lokiNetworkPolicy:
   enabled: true
-  # Extra Gateway clients, as NetworkPolicy `from` peers, e.g.
+  # Any other Loki client (Grafana, log shippers) is blocked unless listed here,
+  # as NetworkPolicy `from` peers, e.g.
   # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
   #   podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
   operatorPeers: []
@@ -496,17 +509,24 @@ lokiNetworkPolicy:
 # ---------------------------------------------------------------------------
 agent:
   enabled: true
-  # Workload kind: "Deployment" or "DaemonSet".
+  # Workload kind: "DaemonSet" (default) or "Deployment"; case-sensitive,
+  # any other value is rejected by values.schema.json.
+  # - DaemonSet:  one pod on every eligible node, no node label needed. Exclude a
+  #   node with `kubectl label node <node> aegis-agent=disable`; remove the label
+  #   to bring it back. No helm upgrade needed. nodeSelector/tolerations also apply.
   # - Deployment: fixed number of pods (replicaCount), scheduled anywhere.
-  # - DaemonSet:  one pod per (matching) node; replicaCount is ignored.
   # Only the matching template renders — the other is skipped entirely.
-  kind: Deployment
-  replicaCount: 3
-  # Rolling-update strategy for the DaemonSet variant.
+  # Switching kind on a live release: see documentation/HELM.md, "Changing the
+  # agent workload kind".
+  kind: DaemonSet
+  replicaCount: 3        # Deployment only; ignored for DaemonSet
+  # Rolling-update strategy for the DaemonSet variant. Keep maxSurge at 0: agents
+  # are identified by node name, so two on one node would be duplicates.
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 1
+      maxSurge: 0
 
   image:
     repository: ghcr.io/svtechnmaa/aegis-tacplus-ng
@@ -528,7 +548,7 @@ agent:
     port: "3306"
     name: "aegis"
     user: ""         # Required
-    password: ""     # Required
+    password: ""     # Required — must match core.db.password if host, port and user match
     # Source the database password from a pre-existing Kubernetes Secret instead of the
     # plaintext password above. When name is set it takes precedence over password.
     existingPassword:
@@ -538,6 +558,8 @@ agent:
   service:
     type: LoadBalancer
     loadBalancerIP: ""   # VIP for AAA traffic
+    # Service ports only: the daemon always listens on 49, 1812 and 1813, and
+    # the Service forwards to those. Network devices must use the ports set here.
     tacacsPort: 49
     radiusAuthPort: 1812
     radiusAcctPort: 1813

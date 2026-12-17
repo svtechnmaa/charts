@@ -72,7 +72,9 @@ data:
             proxy_set_header   Connection        "";
             proxy_set_header   Host              $host;
             proxy_set_header   X-Real-IP         $remote_addr;
-            proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+            # Replace, never append: Core's audit log records this value, so a
+            # client-supplied X-Forwarded-For must not survive.
+            proxy_set_header   X-Forwarded-For   $remote_addr;
             proxy_set_header   X-Forwarded-Proto $scheme;
             # Rewrite the refresh-cookie Path prefix so the browser scopes it to
             # {{ $base }}api/auth under a sub-path. Identity no-op when base='/'.

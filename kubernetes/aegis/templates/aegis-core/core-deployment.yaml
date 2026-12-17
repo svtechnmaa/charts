@@ -26,6 +26,9 @@ spec:
         {{- if .Values.core.alloy.enabled }}
         checksum/core-alloy-config: {{ include (print $.Template.BasePath "/aegis-core/core-alloy-configmap.yaml") . | sha256sum }}
         {{- end }}
+        {{- with include "aegis.core.secretData" . | trim }}
+        checksum/credentials: {{ include "aegis.secretChecksum" (dict "root" $ "data" .) }}
+        {{- end }}
         {{- with .Values.core.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -61,8 +64,9 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
+            {{- /* Fixed in the image's uvicorn command; core.service.port only sets the Service port. */}}
             - name: http
-              containerPort: {{ .Values.core.service.port }}
+              containerPort: 8000
               protocol: TCP
           livenessProbe:
             httpGet:
@@ -106,7 +110,10 @@ spec:
                   key: {{ .Values.core.db.existingPassword.key | quote }}
             {{- else if .Values.core.db.password }}
             - name: INTERNAL_PASSWORD
-              value: {{ .Values.core.db.password | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.core.fullname" . }}-credentials
+                  key: DB_PASSWORD
             {{- else }}
             {{- fail "core.db.password is required (or set core.db.existingPassword.name): the Core database password must not be empty" }}
             {{- end }}
@@ -127,7 +134,10 @@ spec:
                   key: {{ .Values.core.existingAgentToken.key | quote }}
             {{- else if .Values.core.agentToken }}
             - name: AGENT_TOKEN
-              value: {{ .Values.core.agentToken | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.core.fullname" . }}-credentials
+                  key: AGENT_TOKEN
             {{- else }}
             {{- fail "core.agentToken is required (or set core.existingAgentToken.name): the shared pre-auth token for all agents must not be empty" }}
             {{- end }}
@@ -142,7 +152,10 @@ spec:
                   key: {{ .Values.core.existingSecretKey.key | quote }}
             {{- else if .Values.core.secretKey }}
             - name: SECRET_KEY
-              value: {{ .Values.core.secretKey | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.core.fullname" . }}-credentials
+                  key: SECRET_KEY
             {{- else }}
             {{- fail "core.secretKey is required (or set core.existingSecretKey.name): the JWT signing key must not be empty, otherwise the backend falls back to an insecure built-in placeholder and all tokens become forgeable. Generate one with: python3 -c \"import secrets; print(secrets.token_hex(32))\"" }}
             {{- end }}
@@ -181,16 +194,20 @@ spec:
                   key: {{ .existingClientSecret.key | quote }}
             {{- else if .clientSecret }}
             - name: OIDC_CLIENT_SECRET
-              value: {{ .clientSecret | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.core.fullname" $ }}-credentials
+                  key: OIDC_CLIENT_SECRET
             {{- else }}
             {{- fail "core.oidc.clientSecret is required (or set core.oidc.existingClientSecret.name) when core.oidc.enabled is true: the OIDC client secret must not be empty" }}
             {{- end }}
             {{- else }}
             {{/* core.oidc.enabled=false short-circuits all clientSecret validation entirely —
                  no existingSecret resolution or fail-guard is attempted, matching the same
-                 disabled-feature short-circuit already implemented for agent.enabled=false. */}}
+                 disabled-feature short-circuit already implemented for agent.enabled=false.
+                 Always empty: a leftover clientSecret must not reach the pod spec. */}}
             - name: OIDC_CLIENT_SECRET
-              value: {{ .clientSecret | quote }}
+              value: ""
             {{- end }}
             - name: OIDC_AUTH_URL
               value: {{ .authUrl | quote }}

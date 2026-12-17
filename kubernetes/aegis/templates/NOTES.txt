@@ -4,7 +4,7 @@ Components:
   core    ClusterIP  {{ include "aegis.core.fullname" . }}:{{ .Values.core.service.port }}
   ui      {{ .Values.ui.service.type | printf "%-10s" }} {{ include "aegis.ui.fullname" . }}-svc  :{{ .Values.ui.service.httpPort }}/:{{ .Values.ui.service.httpsPort }}
   loki    {{ if .Values.loki.enabled }}enabled   {{ include "aegis.loki.fullname" . }}-svc :{{ .Values.loki.service.httpPort }}{{ else }}disabled{{ end }}
-  agent   {{ if .Values.agent.enabled }}enabled   {{ .Values.agent.replicaCount }} replica(s){{ else }}disabled{{ end }}
+  agent   {{ if .Values.agent.enabled }}enabled   {{ if eq .Values.agent.kind "DaemonSet" }}DaemonSet (one pod per eligible node; exclude a node: kubectl label node <node> aegis-agent=disable){{ else }}{{ .Values.agent.replicaCount }} replica(s){{ end }}{{ else }}disabled{{ end }}
 
 Get the UI address:
   kubectl get svc {{ include "aegis.ui.fullname" . }}-svc \

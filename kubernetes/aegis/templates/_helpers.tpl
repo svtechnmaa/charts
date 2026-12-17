@@ -104,11 +104,34 @@ loki.migration.allowCoexistence. Fails closed on contradictory settings.
 {{- end -}}
 {{- include "aegis.lokiHa.validate" . -}}
 {{- end -}}
+{{- if or .Values.loki.enabled $ha -}}
+{{- include "aegis.loki.validateNetworkPolicy" . -}}
+{{- end -}}
 {{- if include "aegis.logdb.baseUrl" . -}}
 {{- range .Values.core.extraEnv -}}
 {{- if eq (.name | default "") "LOGDB_URL" -}}
 {{- fail "core.extraEnv must not set LOGDB_URL while a chart-managed Loki is selected: the chart derives it from loki.mode (an external LOGDB_URL override is only valid with loki.enabled=false and lokiHa.enabled=false)" -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Both stores run without authentication (auth_enabled: false), so NetworkPolicy
+is the only access control: it must stay on and must not admit every source.
+Standalone Service exposure is limited to ClusterIP in values.schema.json.
+*/}}
+{{- define "aegis.loki.validateNetworkPolicy" -}}
+{{- $policy := .Values.lokiNetworkPolicy | default dict -}}
+{{- if not $policy.enabled -}}
+{{- fail "lokiNetworkPolicy.enabled must be true with lokiHa or standalone loki: Loki has no authentication and relies on NetworkPolicy isolation (add other clients to lokiNetworkPolicy.operatorPeers)" -}}
+{{- end -}}
+{{- range $peer := ($policy.operatorPeers | default list) -}}
+{{- $cidr := toString ((($peer.ipBlock | default dict).cidr) | default "") -}}
+{{- $nsSel := $peer.namespaceSelector -}}
+{{- $catchAllNs := and (kindIs "map" $nsSel) (not $nsSel.matchLabels) (not $nsSel.matchExpressions) (not $peer.podSelector) -}}
+{{- if or (hasSuffix "/0" $cidr) $catchAllNs -}}
+{{- fail (printf "lokiNetworkPolicy.operatorPeers entry %v admits every source: scope it to specific namespaces/pods or a narrow CIDR" $peer) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}
@@ -384,17 +407,6 @@ helper validates what the subchart will actually render:
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if not (.Values.lokiNetworkPolicy | default dict).enabled -}}
-{{- fail "lokiNetworkPolicy.enabled must be true with lokiHa: the unauthenticated Gateway relies on NetworkPolicy isolation" -}}
-{{- end -}}
-{{- range $peer := (.Values.lokiNetworkPolicy.operatorPeers | default list) -}}
-{{- $cidr := toString ((($peer.ipBlock | default dict).cidr) | default "") -}}
-{{- $nsSel := $peer.namespaceSelector -}}
-{{- $catchAllNs := and (kindIs "map" $nsSel) (not $nsSel.matchLabels) (not $nsSel.matchExpressions) (not $peer.podSelector) -}}
-{{- if or (hasSuffix "/0" $cidr) $catchAllNs -}}
-{{- fail (printf "lokiNetworkPolicy.operatorPeers entry %v admits every source: scope it to specific namespaces/pods or a narrow CIDR" $peer) -}}
-{{- end -}}
-{{- end -}}
 {{- range $component, $_ := $labels -}}
 {{- if (index $sv $component | default dict).command -}}
 {{- fail (printf "lokiHa.%s.command must be unset: a replaced entrypoint bypasses the validated config" $component) -}}
@@ -552,16 +564,85 @@ chart-owned audit env, volumes or mount path.
 {{- end }}
 
 {{/*
+Data of the chart-managed credentials Secrets: only credentials given inline.
+One that comes from an existing* Secret is left out; empty output = no Secret.
+*/}}
+{{- define "aegis.core.secretData" -}}
+{{- with .Values.core }}
+{{- if and .db.password (not .db.existingPassword.name) }}
+DB_PASSWORD: {{ .db.password | toString | b64enc | quote }}
+{{- end }}
+{{- if and .agentToken (not .existingAgentToken.name) }}
+AGENT_TOKEN: {{ .agentToken | toString | b64enc | quote }}
+{{- end }}
+{{- if and .secretKey (not .existingSecretKey.name) }}
+SECRET_KEY: {{ .secretKey | toString | b64enc | quote }}
+{{- end }}
+{{- with .oidc }}
+{{- if and .enabled .clientSecret (not .existingClientSecret.name) }}
+OIDC_CLIENT_SECRET: {{ .clientSecret | toString | b64enc | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "aegis.agent.secretData" -}}
+{{- with .Values.agent }}
+{{- if and .db.password (not .db.existingPassword.name) }}
+DB_PASSWORD: {{ .db.password | toString | b64enc | quote }}
+{{- end }}
+{{- if and .agentToken (not .existingAgentToken.name) }}
+AGENT_TOKEN: {{ .agentToken | toString | b64enc | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Fail when Core and Agent are given inline credentials that cannot both be right.
+Passwords are compared only for the same database account; separate accounts are
+valid. Contents of existing* Secrets are unknown here, so those are not checked.
+*/}}
+{{- define "aegis.agent.validateCredentials" -}}
+{{- $core := .Values.core }}
+{{- $agent := .Values.agent }}
+{{- if not (or $core.existingAgentToken.name $agent.existingAgentToken.name) }}
+{{- if and $core.agentToken $agent.agentToken (ne (toString $core.agentToken) (toString $agent.agentToken)) }}
+{{- fail "agent.agentToken must match core.agentToken: with different tokens Core rejects every agent" }}
+{{- end }}
+{{- end }}
+{{- if not (or $core.db.existingPassword.name $agent.db.existingPassword.name) }}
+{{- $sameAccount := and (eq (toString $core.db.host) (toString $agent.db.host)) (eq (toString $core.db.port) (toString $agent.db.port)) (eq (toString $core.db.user) (toString $agent.db.user)) }}
+{{- if and $sameAccount $core.db.password $agent.db.password (ne (toString $core.db.password) (toString $agent.db.password)) }}
+{{- fail "agent.db.password must match core.db.password: both use the same database host, port and user" }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Pod annotation value that restarts pods when a chart-managed credential changes.
+Annotations are readable without Secret access, so this goes through scrypt
+(derivePassword): a bare sha256 would let a weak password be guessed offline.
+Usage: include "aegis.secretChecksum" (dict "root" $ "data" <secretData>)
+*/}}
+{{- define "aegis.secretChecksum" -}}
+{{- derivePassword 1 "long" .data .root.Release.Namespace .root.Release.Name | sha256sum -}}
+{{- end }}
+
+{{/*
 Shared agent pod template — consumed by both the Deployment and DaemonSet
 workload variants so the container, env, volumes, and sidecar stay identical.
 */}}
 {{- define "aegis.agent.podTemplate" -}}
+{{- include "aegis.agent.validateCredentials" . -}}
 metadata:
   labels:
     {{- include "aegis.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: aegis-agent
   annotations:
     checksum/alloy-config: {{ include (print $.Template.BasePath "/aegis-agent/agent-configmap.yaml") . | sha256sum }}
+    {{- with include "aegis.agent.secretData" . | trim }}
+    checksum/credentials: {{ include "aegis.secretChecksum" (dict "root" $ "data" .) }}
+    {{- end }}
     {{- with .Values.agent.podAnnotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -585,6 +666,17 @@ spec:
             namespaces:
               - {{ .Release.Namespace }}
             topologyKey: kubernetes.io/hostname
+  {{- else if eq .Values.agent.kind "DaemonSet" }}
+  # Opt-out: label a node aegis-agent=disable to keep the agent off it.
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: aegis-agent
+                operator: NotIn
+                values:
+                  - disable
   {{- end }}
   {{- with .Values.agent.nodeSelector }}
   nodeSelector:
@@ -610,14 +702,15 @@ spec:
         - name: http
           containerPort: 8001
           protocol: TCP
+        {{- /* Fixed listeners in the daemon config Core generates; agent.service.*Port only sets the Service port. */}}
         - name: tacacs
-          containerPort: {{ .Values.agent.service.tacacsPort }}
+          containerPort: 49
           protocol: TCP
         - name: radius-auth
-          containerPort: {{ .Values.agent.service.radiusAuthPort }}
+          containerPort: 1812
           protocol: UDP
         - name: radius-acct
-          containerPort: {{ .Values.agent.service.radiusAcctPort }}
+          containerPort: 1813
           protocol: UDP
       livenessProbe:
         tcpSocket:
@@ -647,7 +740,10 @@ spec:
               key: {{ .Values.agent.existingAgentToken.key | quote }}
         {{- else if .Values.agent.agentToken }}
         - name: AGENT_TOKEN
-          value: {{ .Values.agent.agentToken | quote }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "aegis.agent.fullname" . }}-credentials
+              key: AGENT_TOKEN
         {{- else }}
         {{- fail "agent.agentToken is required (or set agent.existingAgentToken.name) when agent.enabled is true: the shared pre-auth token must not be empty" }}
         {{- end }}
@@ -682,7 +778,10 @@ spec:
               key: {{ .Values.agent.db.existingPassword.key | quote }}
         {{- else if .Values.agent.db.password }}
         - name: INTERNAL_PASSWORD
-          value: {{ .Values.agent.db.password | quote }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "aegis.agent.fullname" . }}-credentials
+              key: DB_PASSWORD
         {{- else }}
         {{- fail "agent.db.password is required (or set agent.db.existingPassword.name) when agent.enabled is true: the Agent database password must not be empty" }}
         {{- end }}

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
-  "title": "Aegis chart values (spec 015 scalar guards; other keys are unconstrained)",
+  "title": "Aegis chart values (deployment-critical and Loki HA scalar guards; other keys are unconstrained)",
   "type": "object",
   "properties": {
     "loki": {
@@ -8,9 +8,26 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "mode": {"type": "string", "enum": ["standalone", "ha"]},
+        "persistence": {
+          "type": "object",
+          "properties": {"enabled": {"type": "boolean"}}
+        },
         "migration": {
           "type": "object",
           "properties": {"allowCoexistence": {"type": "boolean"}}
+        },
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["ClusterIP"],
+              "description": "Loki has no authentication, so it must not be reachable from outside the cluster."
+            },
+            "httpPort": {"$ref": "#/definitions/port"},
+            "grpcPort": {"$ref": "#/definitions/port"},
+            "internalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"}
+          }
         }
       }
     },
@@ -18,16 +35,66 @@
       "type": "object",
       "properties": {"enabled": {"type": "boolean"}}
     },
+    "lokiNetworkPolicy": {
+      "type": "object",
+      "properties": {"enabled": {"type": "boolean"}}
+    },
     "core": {
       "type": "object",
       "properties": {
+        "replicaCount": {"$ref": "#/definitions/replicaCount"},
+        "oidc": {
+          "type": "object",
+          "properties": {"enabled": {"type": "boolean"}}
+        },
+        "persistence": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "accessMode": {
+              "type": "string",
+              "enum": ["ReadWriteOnce", "ReadWriteMany", "ReadWriteOncePod"],
+              "description": "Core writes to this volume, so ReadOnlyMany is not supported. ReadWriteOncePod needs a cluster and CSI driver that support it."
+            }
+          }
+        },
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": {"$ref": "#/definitions/serviceType"},
+            "port": {"$ref": "#/definitions/port"},
+            "internalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"}
+          }
+        },
         "alloy": {
           "type": "object",
           "properties": {
             "enabled": {"type": "boolean"},
-            "httpPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "httpPort": {"$ref": "#/definitions/port"},
             "syncPeriod": {"type": "string", "minLength": 1},
             "write": {"$ref": "#/definitions/alloyWrite"}
+          }
+        }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "properties": {
+        "replicaCount": {"$ref": "#/definitions/replicaCount"},
+        "basePath": {
+          "type": "string",
+          "pattern": "^/([a-zA-Z0-9_-]+/)*$",
+          "description": "UI base path must start and end with a slash. Examples: /, /aegis/, /portal/aegis/."
+        },
+        "portalThemeDelegation": {"type": "boolean"},
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": {"$ref": "#/definitions/serviceType"},
+            "httpPort": {"$ref": "#/definitions/port"},
+            "httpsPort": {"$ref": "#/definitions/port"},
+            "externalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"},
+            "internalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"}
           }
         }
       }
@@ -35,6 +102,20 @@
     "agent": {
       "type": "object",
       "properties": {
+        "enabled": {"type": "boolean"},
+        "kind": {"type": "string", "enum": ["Deployment", "DaemonSet"]},
+        "replicaCount": {"$ref": "#/definitions/replicaCount"},
+        "podAntiAffinity": {"type": "boolean"},
+        "service": {
+          "type": "object",
+          "properties": {
+            "type": {"$ref": "#/definitions/serviceType"},
+            "tacacsPort": {"$ref": "#/definitions/port"},
+            "radiusAuthPort": {"$ref": "#/definitions/port"},
+            "radiusAcctPort": {"$ref": "#/definitions/port"},
+            "externalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"}
+          }
+        },
         "alloy": {
           "type": "object",
           "properties": {
@@ -49,6 +130,10 @@
     }
   },
   "definitions": {
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "replicaCount": {"type": "integer", "minimum": 0},
+    "serviceType": {"type": "string", "enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+    "trafficPolicy": {"type": "string", "enum": ["Cluster", "Local"]},
     "alloyWrite": {
       "type": "object",
       "properties": {
