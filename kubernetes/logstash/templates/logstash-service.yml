@@ -45,6 +45,22 @@ spec:
   {{- if and (eq .Values.service.type "LoadBalancer") (not (empty .Values.service.loadBalancerIP)) }}
       nodePort: 30555
   {{- end }}
+    - name: cisco-tcp
+      protocol: TCP
+      port: 5516
+      targetPort: 5516
+    - name: cisco-udp
+      protocol: UDP
+      port: 5516
+      targetPort: 5516
+    - name: physical-tcp
+      protocol: TCP
+      port: 5517
+      targetPort: 5517
+    - name: physical-udp
+      protocol: UDP
+      port: 5517
+      targetPort: 5517
   {{- if and (eq .Values.service.type "LoadBalancer") (not (empty .Values.service.loadBalancerIP)) }}
   externalTrafficPolicy: Local
   {{- if .Values.global.externalIP }}
