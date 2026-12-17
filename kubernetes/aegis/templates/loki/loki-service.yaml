@@ -1,0 +1,25 @@
+{{- if .Values.loki.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aegis.loki.fullname" . }}-svc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-loki
+spec:
+  type: {{ .Values.loki.service.type }}
+  internalTrafficPolicy: {{ .Values.loki.service.internalTrafficPolicy }}
+  ports:
+    - name: http
+      port: {{ .Values.loki.service.httpPort }}
+      targetPort: http
+      protocol: TCP
+    - name: grpc
+      port: {{ .Values.loki.service.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    {{- include "aegis.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-loki
+{{- end }}

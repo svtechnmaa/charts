@@ -1,0 +1,84 @@
+{{- $base := .Values.ui.basePath | default "/" -}}
+{{- $frameAncestors := .Values.ui.frameAncestors | default "'self'" -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aegis.ui.fullname" . }}-nginx-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-ui
+data:
+  default.conf: |
+    upstream aegis_backend {
+        server {{ include "aegis.core.fullname" . }}-svc:{{ .Values.core.service.port }};
+        keepalive 16;
+    }
+
+    server {
+        listen 80;
+        server_name _;
+        return 301 https://$host$request_uri;
+    }
+
+    server {
+        listen 443 ssl;
+        server_name _;
+        server_tokens off;
+
+        ssl_certificate     /etc/nginx/ssl/nginx.crt;
+        ssl_certificate_key /etc/nginx/ssl/nginx.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         HIGH:!aNULL:!MD5;
+        ssl_prefer_server_ciphers on;
+
+        add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
+        add_header X-Content-Type-Options    "nosniff" always;
+        add_header X-XSS-Protection          "1; mode=block" always;
+        add_header Referrer-Policy           "strict-origin-when-cross-origin" always;
+        # Framing is governed by the CSP `frame-ancestors` directive, sourced
+        # from `.Values.ui.frameAncestors` (default "'self'" — same-origin
+        # embedding, e.g. the SVTECH-homepage portal iframing Aegis on the same
+        # origin). X-Frame-Options is also set to SAMEORIGIN so pre-CSP
+        # browsers still get same-origin clickjacking protection instead of
+        # none at all: evergreen browsers honor `frame-ancestors` and ignore
+        # X-Frame-Options when both are present, so overriding
+        # `ui.frameAncestors` for an external portal still works there — only
+        # legacy browsers fall back to same-origin-only for that case.
+        add_header X-Frame-Options            "SAMEORIGIN" always;
+        add_header Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors {{ $frameAncestors }}" always;
+
+        # Serve the SPA under the configured base path ({{ $base }}). The base
+        # prefix is stripped with `rewrite ... break` and resolved against `root`
+        # (avoids the alias+try_files path-doubling pitfall, so compiled assets
+        # like {{ $base }}assets/x.js map to /usr/share/nginx/html/assets/x.js).
+        # The SPA fallback points back at {{ $base }}index.html so it re-enters
+        # this location and is itself prefix-stripped. `sub_filter` injects the
+        # runtime <base href> the frontend reads for routing and API calls.
+        location {{ $base }} {
+            rewrite ^{{ $base }}(.*)$ /$1 break;
+            root      /usr/share/nginx/html;
+            try_files $uri {{ $base }}index.html;
+
+            sub_filter '<head>' '<head><base href="{{ $base }}">{{ if .Values.ui.portalThemeDelegation }}<meta name="aegis-theme-delegation" content="portal">{{ end }}';
+            sub_filter_once on;
+        }
+
+        # Proxy API requests. proxy_pass carries the `/api` URI so the base prefix
+        # is replaced and FastAPI always sees plain `/api/...`.
+        location {{ $base }}api {
+            proxy_pass         http://aegis_backend/api;
+            proxy_http_version 1.1;
+            proxy_set_header   Connection        "";
+            proxy_set_header   Host              $host;
+            proxy_set_header   X-Real-IP         $remote_addr;
+            proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+            proxy_set_header   X-Forwarded-Proto $scheme;
+            # Rewrite the refresh-cookie Path prefix so the browser scopes it to
+            # {{ $base }}api/auth under a sub-path. Identity no-op when base='/'.
+            proxy_cookie_path  /api/ {{ $base }}api/;
+            proxy_connect_timeout {{ .Values.ui.nginx.proxyConnectTimeout }};
+            proxy_read_timeout    {{ .Values.ui.nginx.proxyReadTimeout }};
+            proxy_send_timeout    {{ .Values.ui.nginx.proxySendTimeout }};
+        }
+    }

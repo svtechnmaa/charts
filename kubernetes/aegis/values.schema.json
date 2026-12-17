@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "Aegis chart values (spec 015 scalar guards; other keys are unconstrained)",
+  "type": "object",
+  "properties": {
+    "loki": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "mode": {"type": "string", "enum": ["standalone", "ha"]},
+        "migration": {
+          "type": "object",
+          "properties": {"allowCoexistence": {"type": "boolean"}}
+        }
+      }
+    },
+    "lokiHa": {
+      "type": "object",
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "core": {
+      "type": "object",
+      "properties": {
+        "alloy": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "httpPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "syncPeriod": {"type": "string", "minLength": 1},
+            "write": {"$ref": "#/definitions/alloyWrite"}
+          }
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "properties": {
+        "alloy": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "object",
+              "properties": {"enabled": {"type": "boolean"}}
+            },
+            "write": {"$ref": "#/definitions/alloyWrite"}
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "alloyWrite": {
+      "type": "object",
+      "properties": {
+        "batchSize": {"type": "string", "minLength": 1},
+        "batchWait": {"type": "string", "minLength": 1},
+        "remoteTimeout": {"type": "string", "minLength": 1},
+        "minBackoffPeriod": {"type": "string", "minLength": 1},
+        "maxBackoffPeriod": {"type": "string", "minLength": 1},
+        "maxBackoffRetries": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}

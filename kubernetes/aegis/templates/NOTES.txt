@@ -1,0 +1,14 @@
+Aegis {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Components:
+  core    ClusterIP  {{ include "aegis.core.fullname" . }}:{{ .Values.core.service.port }}
+  ui      {{ .Values.ui.service.type | printf "%-10s" }} {{ include "aegis.ui.fullname" . }}-svc  :{{ .Values.ui.service.httpPort }}/:{{ .Values.ui.service.httpsPort }}
+  loki    {{ if .Values.loki.enabled }}enabled   {{ include "aegis.loki.fullname" . }}-svc :{{ .Values.loki.service.httpPort }}{{ else }}disabled{{ end }}
+  agent   {{ if .Values.agent.enabled }}enabled   {{ .Values.agent.replicaCount }} replica(s){{ else }}disabled{{ end }}
+
+Get the UI address:
+  kubectl get svc {{ include "aegis.ui.fullname" . }}-svc \
+    -n {{ .Release.Namespace }} \
+    -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+
+Open https://<UI-IP> and complete the first-run Setup Wizard to create the admin account.

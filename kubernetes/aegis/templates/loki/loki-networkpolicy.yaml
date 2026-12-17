@@ -1,0 +1,67 @@
+{{- if and .Values.lokiHa.enabled .Values.lokiNetworkPolicy.enabled }}
+{{- include "aegis.loki.validate" . }}
+{{- $sub := index .Subcharts "lokiHa" }}
+{{- $haName := include "loki.name" $sub }}
+{{- $haFull := include "loki.fullname" $sub }}
+{{- $haNs := include "loki.namespace" $sub }}
+# Spec 015 FR-010: the unauthenticated Gateway is reachable only from Aegis
+# Core/Agent pods and explicitly listed operator peers; every other HA
+# component accepts traffic only from HA peers (HTTP, gRPC, memberlist 7946).
+# Egress is unrestricted (DNS, S3). Needs a NetworkPolicy-enforcing CNI.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $haFull }}-gateway-ingress
+  namespace: {{ $haNs }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-loki-ha
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $haName }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range $component := list "aegis-core" "aegis-agent" }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "aegis.selectorLabels" $ | nindent 14 }}
+              app.kubernetes.io/component: {{ $component }}
+        {{- end }}
+        {{- with .Values.lokiNetworkPolicy.operatorPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $haFull }}-internal-ingress
+  namespace: {{ $haNs }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-loki-ha
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $haName }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values: ["gateway"]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $haName }}
+              app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}

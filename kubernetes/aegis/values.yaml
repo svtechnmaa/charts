@@ -1,0 +1,615 @@
+# =============================================================================
+# Aegis Helm Chart — Default Values
+# =============================================================================
+# Override sensitive fields (passwords, tokens) via --set or a sealed-secrets
+# values file.  NEVER commit credentials into this file.
+# =============================================================================
+
+nameOverride: ""
+fullnameOverride: ""
+
+# ---------------------------------------------------------------------------
+# Global
+# ---------------------------------------------------------------------------
+global:
+  # Name of a pre-existing imagePullSecret for ghcr.io.
+  # Create with: kubectl create secret docker-registry ghcr-secret \
+  #   --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
+  imagePullSecretName: ghcr-secret
+
+# ---------------------------------------------------------------------------
+# Core — FastAPI backend
+# ---------------------------------------------------------------------------
+core:
+  replicaCount: 1
+
+  image:
+    repository: ghcr.io/svtechnmaa/aegis-core
+    tag: "1.4.17"
+    pullPolicy: Always
+
+  # Database connection
+  db:
+    scheme: "mysql+pymysql"
+    host: ""         # Required: MySQL/MariaDB hostname or IP
+    port: "3306"
+    name: "aegis"
+    user: ""         # Required
+    password: ""     # Required — inject via --set or external secret
+    # Source the database password from a pre-existing Kubernetes Secret instead of the
+    # plaintext password above. When name is set it takes precedence over password.
+    existingPassword:
+      name: ""             # Secret name (empty = use the plaintext core.db.password value)
+      key: "DB_PASSWORD"   # Key within that Secret holding the password
+
+  # Application settings
+  accessTokenExpireMinutes: 60
+  backupDir: "/app/data/backups"
+  snapshotDir: "/app/data/tacacs-config"
+  agentToken: ""     # Required — shared pre-auth token for all agents
+  # Source the agent token from a pre-existing Kubernetes Secret instead of the plaintext
+  # agentToken above. When name is set it takes precedence over agentToken.
+  existingAgentToken:
+    name: ""              # Secret name (empty = use the plaintext core.agentToken value)
+    key: "AGENT_TOKEN"     # Key within that Secret holding the token
+
+  # JWT signing key (backend SECRET_KEY). REQUIRED for production.
+  # If this is empty AND core.existingSecretKey.name is unset, the chart FAILS to
+  # render (helm install aborts). This is deliberate: the backend ignores an empty
+  # SECRET_KEY (env_ignore_empty) and silently falls back to an insecure built-in
+  # placeholder key, which would make all JWTs forgeable. Fail-closed prevents that.
+  # Generate with: python3 -c "import secrets; print(secrets.token_hex(32))"
+  # To keep the key out of plaintext Helm values, prefer core.existingSecretKey below.
+  secretKey: ""
+  # Source SECRET_KEY from a pre-existing Kubernetes Secret instead of the plaintext
+  # secretKey above. When name is set it takes precedence over secretKey (recommended
+  # for production so the signing key never lands in the rendered manifest / Helm release).
+  existingSecretKey:
+    name: ""            # Secret name (empty = use the plaintext core.secretKey value)
+    key: "SECRET_KEY"   # Key within that Secret holding the signing key
+
+  # FastAPI root_path — the external path prefix stripped by the reverse proxy.
+  # Set to the same value as ui.basePath WITHOUT a trailing slash (e.g. "/aegis")
+  # only if you need correct OpenAPI/Swagger links under a sub-path. Routing
+  # works regardless because nginx strips the prefix before proxying. Default "".
+  rootPath: ""
+
+  # LogDB (Loki) HTTP client tuning — raise readTimeoutSeconds if the reports
+  # trend widgets get "LogDB unreachable" / timeout errors under load, without
+  # rebuilding the core image.
+  logdb:
+    connectTimeoutSeconds: 3
+    readTimeoutSeconds: 25
+    circuitCooldownSeconds: 15
+
+  # ---------------------------------------------------------------------------
+  # OIDC / generic OAuth2 single sign-on (modeled on Grafana's generic_oauth).
+  # Coexists with local username/password login. When enabled, a
+  # "Sign in with <name>" button appears on the login page.
+  # ---------------------------------------------------------------------------
+  oidc:
+    enabled: false
+    name: "SSO"                       # Button label
+    clientId: ""
+    clientSecret: ""                  # Sensitive — inject via --set or a sealed secret
+    # Source the OIDC client secret from a pre-existing Kubernetes Secret instead of the
+    # plaintext clientSecret above. When name is set it takes precedence over clientSecret.
+    existingClientSecret:
+      name: ""                # Secret name (empty = use the plaintext core.oidc.clientSecret value)
+      key: "CLIENT_SECRET"    # Key within that Secret holding the client secret
+    authUrl: ""                       # Authorization endpoint
+    tokenUrl: ""                      # Token endpoint
+    userinfoUrl: ""                   # Userinfo (api_url) endpoint
+    scopes: "openid email profile"
+    # Comma-separated email-domain allow-list (empty = allow any domain).
+    allowedDomains: ""
+    # JMESPath over the userinfo claims → an Aegis role NAME (Grafana-style).
+    # Example: "contains(groups[*], 'aegis-admins') && 'admin' || 'viewer'"
+    roleAttributePath: ""
+    defaultRole: ""                   # Fallback Aegis role when no mapping matches
+    # Client-role claims (xPortal claims mode): read the verified ACCESS token's
+    # resource_access.<clientId>.roles and match each by exact name to Aegis
+    # roles (native or home-*). Replaces roleAttributePath/defaultRole; unmapped
+    # users get no role. Needs issuer or discoveryUrl. See documentation/XPORTAL_IAM.md §2a.
+    clientRoleMapping: false
+    autoLogin: false                 # Skip the local form, redirect straight to the IdP
+    # Hide the sidebar "Sign out" item for every user of this deployment (SSO and local-login
+    # alike). Effective only when enabled=true. UI-only: idle/token expiry and SSO logout still apply.
+    hideLogout: false
+    # Absolute callback URL registered at the IdP. Must equal the externally
+    # reachable https://<host><basePath>api/auth/oidc/callback
+    redirectUri: ""
+    usernameClaim: "preferred_username"
+    emailClaim: "email"
+    # TLS trust for the backend → IdP calls (token/userinfo). For a self-signed
+    # or private-CA IdP, prefer mounting its CA/cert PEM and pointing caBundle
+    # at it. insecureSkipVerify disables verification entirely (lab only).
+    caBundle: ""
+    insecureSkipVerify: false
+    # Single-logout. jwksUrl = IdP JWKS endpoint (verifies back-channel logout
+    # tokens). logoutUrl = IdP end_session_endpoint (RP-initiated logout on
+    # Aegis logout). postLogoutRedirectUri = where the IdP returns the browser
+    # afterwards (must be a registered post-logout URI). Empty = SLO disabled.
+    jwksUrl: ""
+    logoutUrl: ""
+    postLogoutRedirectUri: ""
+    # Discovery-based setup (Authlib). When set, resolves any manual endpoint
+    # above left empty from the provider's `/.well-known/openid-configuration`
+    # document; a non-empty manual endpoint always overrides its discovered
+    # counterpart. issuer optionally pins the expected token issuer — leave
+    # empty to trust discovery's own issuer (discovery-based deployments) or
+    # to skip issuer validation entirely (manual-endpoint-only deployments).
+    discoveryUrl: ""
+    issuer: ""
+
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: "" # Leave empty to use the cluster default StorageClass
+    accessMode: ReadWriteOnce
+    # Set to the name of a pre-existing PVC to skip creation and bind directly.
+    existingClaim: ""
+
+  service:
+    type: ClusterIP
+    port: 8000
+    # "Cluster" (default) load-balances intra-cluster callers (e.g. the UI
+    # pod) across any ready core pod. "Local" only routes to a core pod on
+    # the SAME node as the caller and drops the connection if there isn't
+    # one — risky here since core.replicaCount pods aren't one-per-node.
+    internalTrafficPolicy: Cluster
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # Escape hatches for operator-supplied additions the chart doesn't model
+  # itself (e.g. a CA-bundle volume, a log-shipping sidecar as an extra
+  # "container" via extraInitContainers with restartPolicy: Always on
+  # Kubernetes 1.29+, an extra env var). Appended AFTER the chart's own
+  # fixed entries — cannot override them by name at the Helm layer (though
+  # Kubernetes itself still rejects duplicate container/volume names at
+  # apply time). Values are raw Kubernetes API fragments (toYaml'd as-is);
+  # for secrets in extraEnv use `valueFrom.secretKeyRef`, never a plaintext
+  # `value:` (see the SECRET_KEY guidance above — the same "never commit
+  # credentials" rule applies here).
+  extraInitContainers: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraEnv: []
+
+  # ---------------------------------------------------------------------------
+  # Core audit collector (spec 015) — opt-in Grafana Alloy sidecar that ships
+  # the existing Core audit JSONL files ($AUDIT_LOG_DIR/YYYY/MM/DD.log) to the
+  # selected Loki destination (see loki.mode) as job="aegis-core-audit".
+  # Off by default: legacy renders keep Core's single container and mounts.
+  # When enabled, Core writes audit files to a per-pod disk-backed emptyDir
+  # (core-audit-logs) that Alloy mounts read-only; Alloy keeps its read
+  # positions in a second emptyDir (core-alloy-state). Both survive container
+  # restarts and are discarded with the pod: positions are read offsets, not
+  # delivery acknowledgements, and unshipped lines are lost on pod
+  # replacement. Exceeding a sizeLimit evicts the pod — size auditLogs for the
+  # audit_log_retention_days setting (Core deletes older files itself; that
+  # cleanup is unrelated to Loki retention). See documentation/LOKI_HA.md.
+  # ---------------------------------------------------------------------------
+  alloy:
+    enabled: false
+    image:
+      repository: mirror.gcr.io/grafana/alloy
+      tag: "v1.7.5"
+      pullPolicy: IfNotPresent
+    httpPort: 12345
+    # File discovery re-glob interval (daily rollover is picked up within it).
+    syncPeriod: "10s"
+    auditLogs:
+      sizeLimit: 1Gi
+    state:
+      sizeLimit: 64Mi
+    # Scratch space for the read-only root filesystem (core-alloy-tmp at /tmp).
+    tmp:
+      sizeLimit: 16Mi
+    # loki.write endpoint tuning (Alloy v1.7.5 fields). The default backoff
+    # budget (~8.5 minutes across 10 retries) exceeds the 60-second outage the
+    # spec tests; a batch that exhausts it is dropped (visible in Alloy's
+    # loki_write_dropped_entries_total), never silently re-read.
+    write:
+      batchSize: "1MiB"
+      batchWait: "1s"
+      remoteTimeout: "10s"
+      minBackoffPeriod: "500ms"
+      maxBackoffPeriod: "5m"
+      maxBackoffRetries: 10
+    # Same UID/GID as Core (backend/Dockerfile) so the shared emptyDir is
+    # writable by Core and readable by Alloy under the pod fsGroup 10001.
+    # Read-only root filesystem: Alloy writes only its positions
+    # (core-alloy-state, /var/lib/alloy) and scratch files (core-alloy-tmp, /tmp).
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 10001
+      runAsGroup: 10001
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    # Readiness checks Alloy itself, not the Loki destination, so a Loki outage
+    # never removes a healthy Core pod from its Service.
+    livenessProbe:
+      initialDelaySeconds: 15
+      periodSeconds: 20
+      failureThreshold: 3
+    readinessProbe:
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      failureThreshold: 3
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+  podAnnotations: {}
+  # fsGroup: PVC/emptyDir mounted at /app/data is chowned to the image's
+  # fixed UID/GID 10001 at build time; fsGroup makes a freshly provisioned
+  # volume match that ownership at mount time too.
+  podSecurityContext:
+    fsGroup: 10001
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# UI — React / Nginx frontend
+# ---------------------------------------------------------------------------
+ui:
+  replicaCount: 1
+
+  # Sub-path the app is served under. Must start AND end with a slash.
+  # Example: "/aegis/" serves the app at https://<host>/aegis/ instead of the
+  # root. Changing this only re-renders the nginx ConfigMap (and rolls the UI
+  # pod) — NO image rebuild is required.
+  basePath: "/"
+
+  # CSP `frame-ancestors` value controlling who may embed Aegis in an iframe.
+  #   "'self'"                      → same-origin embedding only (default)
+  #   "'self' https://portal.host"  → also allow that external origin
+  #   "'none'"                      → disallow all framing
+  frameAncestors: "'self'"
+
+  # true only when the S-NORA portal embeds Aegis: inside an iframe, Aegis then
+  # follows the portal's Light/Dark choice and hides its own Appearance menu.
+  # Other embeddings (e.g. the SVTECH homepage) keep Aegis's own setting.
+  # Standalone use is unaffected either way.
+  portalThemeDelegation: false
+
+  image:
+    repository: ghcr.io/svtechnmaa/aegis-ui
+    tag: "1.4.22"
+    pullPolicy: Always
+
+  # Self-signed TLS certificate generated at pod start via openssl initContainer
+  openssl:
+    image: mirror.gcr.io/alpine/openssl:latest
+
+  # Must match ui.securityContext's uid/gid: openssl writes nginx.key as this
+  # user with restrictive 0600 permissions, and the main container (that same
+  # uid) is the only one able to read it back from the shared ssl-certs volume.
+  certInit:
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 10001
+      runAsGroup: 10001
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+
+  service:
+    type: LoadBalancer
+    loadBalancerIP: ""   # Assign a specific VIP (MetalLB / kube-vip)
+    httpPort: 80
+    httpsPort: 443
+    # "Cluster" (default) load-balances across all nodes and masks the real
+    # client IP behind the node's IP. "Local" preserves the client source IP
+    # (needed if you ever gate the UI by source IP) but only routes to nodes
+    # that have a ready UI pod — fine with replicaCount >= node count that
+    # need to serve traffic, otherwise some nodes may blackhole connections.
+    externalTrafficPolicy: Cluster
+    # Same idea as externalTrafficPolicy but for INTRA-cluster callers (e.g.
+    # a same-cluster health check hitting the Service's ClusterIP directly).
+    internalTrafficPolicy: Cluster
+
+  # Escape hatches for operator-supplied additions the chart doesn't model
+  # itself. See core.extraInitContainers above for the full rationale — same
+  # append-after-fixed-entries semantics and the same "no plaintext secrets
+  # in extraEnv" rule apply here.
+  extraInitContainers: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraEnv: []
+
+  # Nginx proxy timeouts for /api upstream
+  nginx:
+    proxyConnectTimeout: "5s"
+    proxyReadTimeout: "35s"
+    proxySendTimeout: "10s"
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+  podAnnotations: {}
+  podSecurityContext: {}
+  # allowPrivilegeEscalation MUST stay true here: the image grants
+  # CAP_NET_BIND_SERVICE via a file capability (setcap) on the nginx binary
+  # rather than running as root, and file capabilities only take effect at
+  # exec() when no_new_privs is unset — which is exactly what
+  # allowPrivilegeEscalation: false would set.
+  # runAsUser is pinned explicitly (not left to the image's default USER):
+  # Kubernetes' runAsNonRoot check can only verify a container is non-root
+  # when the effective UID is numeric, and relying solely on the image's own
+  # USER (even when numeric) means kubelet still has to read the image
+  # config to resolve it — pinning it here makes the check self-contained
+  # in the pod spec. Must match the fixed uid/gid the image creates
+  # (frontend/Dockerfile).
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    allowPrivilegeEscalation: true
+    capabilities:
+      drop: ["ALL"]
+      add: ["NET_BIND_SERVICE"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Loki — Grafana Loki log aggregation
+# ---------------------------------------------------------------------------
+loki:
+  enabled: true
+
+  # Which Loki store every managed client (Core LOGDB_URL, Agent Alloy, Core
+  # Alloy) uses (spec 015):
+  #   standalone — the single-replica StatefulSet below (legacy default)
+  #   ha         — the Distributed `lokiHa` dependency's Gateway
+  # Switching mode changes client destinations only; it never migrates data.
+  # Deployments are clean installations: migrating log history between stores
+  # is not supported (documentation/LOKI_HA.md §5).
+  mode: standalone
+  # Decide at INSTALL time. persistence.enabled, size and storageClass render into the
+  # StatefulSet's volumeClaimTemplates, which Kubernetes treats as immutable: changing any of
+  # them on an existing release makes `helm upgrade` fail. It is not an in-place upgrade —
+  # follow "Changing Loki persistence on an existing release" in documentation/HELM.md
+  # (orphan-delete the StatefulSet first). Enabling persistence does not carry over logs
+  # stored without it; Loki starts with an empty store.
+  persistence:
+    enabled: false
+    size: 20Gi
+    storageClass: ""
+  migration:
+    # Render-validated only, not a supported operating mode: lets both stores
+    # render together while `mode` still selects exactly one destination and
+    # collectors never dual-write. Leave false for clean installations.
+    allowCoexistence: false
+
+  image:
+    repository: mirror.gcr.io/grafana/loki
+    tag: "3.4.2"
+    pullPolicy: IfNotPresent
+
+  config:
+    ingestRateMb: 32
+    ingestBurstSizeMb: 64
+    maxEntriesLimitPerQuery: 10000
+
+  service:
+    type: ClusterIP
+    httpPort: 3100
+    grpcPort: 9096
+    # Same idea as core.service.internalTrafficPolicy — see there for the
+    # full rationale (core's caller here is the core pod itself).
+    internalTrafficPolicy: Cluster
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+  # Escape hatches for operator-supplied additions — see core.extraInitContainers
+  # above for the full rationale and the "no plaintext secrets in extraEnv" rule.
+  extraInitContainers: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraEnv: []
+
+  podAnnotations: {}
+  # Matches the UID/GID core/ui/agent already run as. Loki's own storage path (/tmp/loki,
+  # see templates/loki/loki-configmap.yaml) needs no root privilege; the pinned mirrored image's
+  # exact startup behavior under this UID is not verified offline — see the open Loki
+  # live-validation follow-up in specs/009-helm-chart-audit/tasks.md.
+  # fsGroup: a freshly provisioned PVC mounted at /tmp/loki is typically root-owned; fsGroup makes
+  # it group-writable by GID 10001 so Loki can create its data directories. OnRootMismatch skips
+  # the recursive chown on restarts once ownership already matches (avoids slow starts on big PVCs).
+  # Volume plugins that ignore fsGroup (e.g. some hostPath/NFS provisioners) need
+  # extraInitContainers to chown instead.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# lokiHa — Distributed (HA) Loki from the maintained Grafana Community chart
+# (spec 015). The pinned `loki` 19.0.3 archive is not committed: run
+# `helm dependency build charts/aegis` and verify its SHA256
+# (documentation/LOKI_HA.md §1) before any render or deploy. Use values-ha.yaml
+# for the supported HA profile.
+# ---------------------------------------------------------------------------
+lokiHa:
+  enabled: false
+  # Lowercase, distinct from the standalone `<fullname>-loki` resources.
+  # The chart rejects HA identities that collide with standalone/Aegis names.
+  nameOverride: loki-ha
+
+# NetworkPolicies for the HA store (rendered only with lokiHa.enabled). The
+# Gateway admits Core/Agent pods plus the operator sources below; every other
+# HA component admits only HA peers (incl. memberlist 7946). Egress is not
+# restricted (DNS/S3). Requires a CNI that enforces NetworkPolicy.
+lokiNetworkPolicy:
+  enabled: true
+  # Extra Gateway clients, as NetworkPolicy `from` peers, e.g.
+  # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+  #   podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
+  operatorPeers: []
+
+# ---------------------------------------------------------------------------
+# Agent — tac_plus-ng daemon + Grafana Alloy log shipper
+#         Handles both TACACS+ (TCP/49) and RADIUS (UDP/1812-1813)
+# ---------------------------------------------------------------------------
+agent:
+  enabled: true
+  # Workload kind: "Deployment" or "DaemonSet".
+  # - Deployment: fixed number of pods (replicaCount), scheduled anywhere.
+  # - DaemonSet:  one pod per (matching) node; replicaCount is ignored.
+  # Only the matching template renders — the other is skipped entirely.
+  kind: Deployment
+  replicaCount: 3
+  # Rolling-update strategy for the DaemonSet variant.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+
+  image:
+    repository: ghcr.io/svtechnmaa/aegis-tacplus-ng
+    tag: "1.4.6"
+    pullPolicy: Always
+
+  agentToken: ""     # Required — must match core.agentToken
+  # Source the agent token from a pre-existing Kubernetes Secret instead of the plaintext
+  # agentToken above. When name is set it takes precedence over agentToken.
+  existingAgentToken:
+    name: ""              # Secret name (empty = use the plaintext agent.agentToken value)
+    key: "AGENT_TOKEN"     # Key within that Secret holding the token
+  heartbeatInterval: 30
+
+  # Agents connect to the same database as core for local config reads
+  db:
+    scheme: "mysql+pymysql"
+    host: ""         # Required
+    port: "3306"
+    name: "aegis"
+    user: ""         # Required
+    password: ""     # Required
+    # Source the database password from a pre-existing Kubernetes Secret instead of the
+    # plaintext password above. When name is set it takes precedence over password.
+    existingPassword:
+      name: ""             # Secret name (empty = use the plaintext agent.db.password value)
+      key: "DB_PASSWORD"   # Key within that Secret holding the password
+
+  service:
+    type: LoadBalancer
+    loadBalancerIP: ""   # VIP for AAA traffic
+    tacacsPort: 49
+    radiusAuthPort: 1812
+    radiusAcctPort: 1813
+    # "Local" (default) preserves the real client source IP end-to-end —
+    # required for TACACS+/RADIUS source-IP-based device ACLs — but only
+    # routes to nodes with a ready agent pod. Safe with agent.kind: DaemonSet
+    # (one pod per node); with kind: Deployment, only routes to the subset of
+    # nodes actually running a pod. "Cluster" load-balances everywhere but
+    # masks the client IP behind the node's IP, breaking source-IP ACLs.
+    externalTrafficPolicy: Local
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # Escape hatches for operator-supplied additions — see core.extraInitContainers
+  # above for the full rationale and the "no plaintext secrets in extraEnv" rule.
+  # Applied to the main "agent" container only, not the alloy sidecar.
+  extraInitContainers: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraEnv: []
+
+  # Grafana Alloy sidecar — ships tac_plus-ng logs to Loki
+  alloy:
+    image:
+      repository: mirror.gcr.io/grafana/alloy
+      tag: "v1.7.5"
+      pullPolicy: IfNotPresent
+    # Opt-in collector state (spec 015): keep file positions in a per-pod
+    # emptyDir (agent-alloy-state, --storage.path=/var/lib/alloy) so an Alloy
+    # container restart resumes instead of re-reading, and use bounded retry
+    # settings. Disabled = legacy arguments, mounts and config unchanged.
+    state:
+      enabled: false
+      sizeLimit: 64Mi
+    write:
+      batchSize: "1MiB"
+      batchWait: "1s"
+      remoteTimeout: "10s"
+      minBackoffPeriod: "500ms"
+      maxBackoffPeriod: "5m"
+      maxBackoffRetries: 10
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+  # Prefer spreading agent pods across nodes (soft anti-affinity)
+  podAntiAffinity: true
+
+  podAnnotations: {}
+  podSecurityContext: {}
+  # allowPrivilegeEscalation MUST stay true here: the image grants
+  # CAP_NET_BIND_SERVICE via a file capability (setcap) on the tac_plus-ng
+  # binary (TACACS+ port 49 is privileged) rather than running as root, and
+  # file capabilities only take effect at exec() when no_new_privs is unset
+  # — which is exactly what allowPrivilegeEscalation: false would set.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    allowPrivilegeEscalation: true
+    capabilities:
+      drop: ["ALL"]
+      add: ["NET_BIND_SERVICE"]
+  nodeSelector: {}
+  tolerations: []

@@ -1,0 +1,30 @@
+apiVersion: v2
+name: aegis
+description: Aegis — TACACS+ and RADIUS AAA administration platform
+type: application
+version: 1.4.0
+appVersion: "1.4.0"
+kubeVersion: ">=1.23.0-0"
+keywords:
+  - tacacs
+  - radius
+  - aaa
+  - network
+  - authentication
+home: https://github.com/svtechnmaa/aegis
+sources:
+  - https://github.com/svtechnmaa/aegis
+maintainers:
+  - name: SVTechNMAA
+# Spec 015: optional Distributed (HA) Loki. Pinned exactly; Chart.lock is
+# committed, the archive is not: run `helm dependency build charts/aegis` and the
+# checksum check in documentation/LOKI_HA.md §1 before any render or deploy
+# (Helm refuses to render a chart whose declared dependency is missing from
+# charts/, even when lokiHa.enabled=false).
+# Archive SHA256: bf3e8a09821c0f7aae095314fcbf16a20ee101e00523dcf0ddada2ae99821a99
+dependencies:
+  - name: loki
+    alias: lokiHa
+    version: 19.0.3
+    repository: https://grafana-community.github.io/helm-charts
+    condition: lokiHa.enabled

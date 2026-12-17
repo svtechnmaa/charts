@@ -1,0 +1,22 @@
+{{- if .Values.core.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "aegis.core.fullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    # Preserve this PVC across helm upgrade/rollback cycles.
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-core
+spec:
+  accessModes:
+    - {{ .Values.core.persistence.accessMode }}
+  {{- with .Values.core.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.core.persistence.size }}
+{{- end }}
