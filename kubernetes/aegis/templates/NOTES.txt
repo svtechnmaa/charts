@@ -1,0 +1,27 @@
+{{- $uiSvc := include "aegis.resourceName" (list . "-ui-svc") -}}
+{{- $logdb := include "aegis.logdb.baseUrl" . -}}
+{{- $httpsPort := int .Values.ui.service.httpsPort -}}
+Aegis {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Components:
+  core    {{ .Values.core.service.type | printf "%-12s" }} {{ include "aegis.resourceName" (list . "-core-svc") }}:{{ .Values.core.service.port }}
+  ui      {{ .Values.ui.service.type | printf "%-12s" }} {{ $uiSvc }}:{{ .Values.ui.service.httpPort }}/{{ $httpsPort }}
+  loki    {{ if $logdb }}{{ include "aegis.loki.mode" . | printf "%-12s" }} {{ $logdb }}{{ else }}disabled     no chart-managed Loki (LOGDB_URL is not set){{ end }}
+{{- if and .Values.loki.enabled (eq (include "aegis.loki.mode" .) "ha") }}
+          standalone Loki is also deployed (loki.migration.allowCoexistence) but no client uses it
+{{- end }}
+  agent   {{ if .Values.agent.enabled }}{{ .Values.agent.service.type | printf "%-12s" }} {{ include "aegis.resourceName" (list . "-agent-svc") }}, {{ if eq .Values.agent.kind "DaemonSet" }}DaemonSet (one pod per eligible node; exclude a node: kubectl label node <node> aegis-agent=disable){{ else }}{{ .Values.agent.replicaCount }} replica(s){{ end }}{{ else }}disabled{{ end }}
+
+Get the UI address:
+{{- if eq .Values.ui.service.type "LoadBalancer" }}
+  kubectl get svc {{ $uiSvc }} \
+    -n {{ .Release.Namespace }} \
+    -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+
+Open https://<UI-IP>{{ if ne $httpsPort 443 }}:{{ $httpsPort }}{{ end }}{{ .Values.ui.basePath | default "/" }} and complete the first-run Setup Wizard to create the admin account.
+{{- else }}
+  The UI Service type is {{ .Values.ui.service.type }}: reach {{ $uiSvc }} port {{ $httpsPort }} through your node ports, ingress or port-forward, e.g.
+  kubectl port-forward svc/{{ $uiSvc }} -n {{ .Release.Namespace }} 8443:{{ $httpsPort }}
+
+Then open https://<address>{{ .Values.ui.basePath | default "/" }} and complete the first-run Setup Wizard to create the admin account.
+{{- end }}

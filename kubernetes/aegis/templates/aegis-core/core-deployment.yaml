@@ -1,0 +1,347 @@
+{{- include "aegis.loki.validate" . }}
+{{- include "aegis.core.alloy.validate" . }}
+{{- $logdbUrl := include "aegis.logdb.baseUrl" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aegis.core.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-core
+spec:
+  replicas: {{ .Values.core.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "aegis.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: aegis-core
+  template:
+    metadata:
+      labels:
+        {{- include "aegis.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: aegis-core
+      annotations:
+        {{- if .Values.core.alloy.enabled }}
+        checksum/core-alloy-config: {{ include (print $.Template.BasePath "/aegis-core/core-alloy-configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with include "aegis.core.secretData" . | trim }}
+        checksum/credentials: {{ include "aegis.secretChecksum" (dict "root" $ "data" .) }}
+        {{- end }}
+        {{- with .Values.core.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- include "aegis.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.core.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.core.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.core.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.core.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.core.extraInitContainers }}
+      initContainers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: core
+          image: "{{ .Values.core.image.repository }}:{{ .Values.core.image.tag }}"
+          imagePullPolicy: {{ .Values.core.image.pullPolicy }}
+          {{- with .Values.core.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            {{- /* Fixed in the image's uvicorn command; core.service.port only sets the Service port. */}}
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          env:
+            - name: INTERNAL_SCHEME
+              value: {{ .Values.core.db.scheme | quote }}
+            - name: INTERNAL_SERVER
+              {{- if not .Values.core.db.host }}
+              {{- fail "core.db.host is required: the Core database hostname must not be empty" }}
+              {{- end }}
+              value: {{ .Values.core.db.host | quote }}
+            - name: INTERNAL_PORT
+              value: {{ .Values.core.db.port | quote }}
+            - name: INTERNAL_DB
+              value: {{ .Values.core.db.name | quote }}
+            - name: INTERNAL_USER
+              {{- if not .Values.core.db.user }}
+              {{- fail "core.db.user is required: the Core database username must not be empty" }}
+              {{- end }}
+              value: {{ .Values.core.db.user | quote }}
+            {{- if .Values.core.db.existingPassword.name }}
+            {{- if not .Values.core.db.existingPassword.key }}
+            {{- fail "core.db.existingPassword.key must be set when .name is set: a Secret reference with no key cannot be read" }}
+            {{- end }}
+            - name: INTERNAL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.core.db.existingPassword.name | quote }}
+                  key: {{ .Values.core.db.existingPassword.key | quote }}
+            {{- else if .Values.core.db.password }}
+            - name: INTERNAL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.resourceName" (list . "-core-credentials") }}
+                  key: DB_PASSWORD
+            {{- else }}
+            {{- fail "core.db.password is required (or set core.db.existingPassword.name): the Core database password must not be empty" }}
+            {{- end }}
+            - name: ACCESS_TOKEN_EXPIRE_MINUTES
+              value: {{ .Values.core.accessTokenExpireMinutes | quote }}
+            - name: BACKUP_DIR
+              value: {{ .Values.core.backupDir | quote }}
+            - name: SNAPSHOT_DIR
+              value: {{ .Values.core.snapshotDir | quote }}
+            {{- if .Values.core.existingAgentToken.name }}
+            {{- if not .Values.core.existingAgentToken.key }}
+            {{- fail "core.existingAgentToken.key must be set when .name is set: a Secret reference with no key cannot be read" }}
+            {{- end }}
+            - name: AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.core.existingAgentToken.name | quote }}
+                  key: {{ .Values.core.existingAgentToken.key | quote }}
+            {{- else if .Values.core.agentToken }}
+            - name: AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.resourceName" (list . "-core-credentials") }}
+                  key: AGENT_TOKEN
+            {{- else }}
+            {{- fail "core.agentToken is required (or set core.existingAgentToken.name): the shared pre-auth token for all agents must not be empty" }}
+            {{- end }}
+            {{- if .Values.core.existingSecretKey.name }}
+            {{- if not .Values.core.existingSecretKey.key }}
+            {{- fail "core.existingSecretKey.key must be set when .name is set: a Secret reference with no key cannot be read" }}
+            {{- end }}
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.core.existingSecretKey.name | quote }}
+                  key: {{ .Values.core.existingSecretKey.key | quote }}
+            {{- else if .Values.core.secretKey }}
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.resourceName" (list . "-core-credentials") }}
+                  key: SECRET_KEY
+            {{- else }}
+            {{- fail "core.secretKey is required (or set core.existingSecretKey.name): the JWT signing key must not be empty, otherwise the backend falls back to an insecure built-in placeholder and all tokens become forgeable. Generate one with: python3 -c \"import secrets; print(secrets.token_hex(32))\"" }}
+            {{- end }}
+            - name: ROOT_PATH
+              value: {{ .Values.core.rootPath | default "" | quote }}
+            {{- if $logdbUrl }}
+            - name: LOGDB_URL
+              value: "{{ $logdbUrl }}"
+            {{- end }}
+            {{- if .Values.core.alloy.enabled }}
+            - name: AUDIT_LOG_DIR
+              value: "/var/log/aegis"
+            {{- end }}
+            - name: LOGDB_CONNECT_TIMEOUT_S
+              value: {{ .Values.core.logdb.connectTimeoutSeconds | quote }}
+            - name: LOGDB_READ_TIMEOUT_S
+              value: {{ .Values.core.logdb.readTimeoutSeconds | quote }}
+            - name: LOGDB_CIRCUIT_COOLDOWN_S
+              value: {{ .Values.core.logdb.circuitCooldownSeconds | quote }}
+            {{- with .Values.core.oidc }}
+            - name: OIDC_ENABLED
+              value: {{ .enabled | quote }}
+            - name: OIDC_NAME
+              value: {{ .name | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .clientId | quote }}
+            {{- if .enabled }}
+            {{- if .existingClientSecret.name }}
+            {{- if not .existingClientSecret.key }}
+            {{- fail "core.oidc.existingClientSecret.key must be set when .name is set: a Secret reference with no key cannot be read" }}
+            {{- end }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .existingClientSecret.name | quote }}
+                  key: {{ .existingClientSecret.key | quote }}
+            {{- else if .clientSecret }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "aegis.resourceName" (list $ "-core-credentials") }}
+                  key: OIDC_CLIENT_SECRET
+            {{- else }}
+            {{- fail "core.oidc.clientSecret is required (or set core.oidc.existingClientSecret.name) when core.oidc.enabled is true: the OIDC client secret must not be empty" }}
+            {{- end }}
+            {{- else }}
+            {{/* core.oidc.enabled=false short-circuits all clientSecret validation entirely —
+                 no existingSecret resolution or fail-guard is attempted, matching the same
+                 disabled-feature short-circuit already implemented for agent.enabled=false.
+                 Always empty: a leftover clientSecret must not reach the pod spec. */}}
+            - name: OIDC_CLIENT_SECRET
+              value: ""
+            {{- end }}
+            - name: OIDC_AUTH_URL
+              value: {{ .authUrl | quote }}
+            - name: OIDC_TOKEN_URL
+              value: {{ .tokenUrl | quote }}
+            - name: OIDC_USERINFO_URL
+              value: {{ .userinfoUrl | quote }}
+            - name: OIDC_SCOPES
+              value: {{ .scopes | quote }}
+            - name: OIDC_ALLOWED_DOMAINS
+              value: {{ .allowedDomains | quote }}
+            - name: OIDC_ROLE_ATTRIBUTE_PATH
+              value: {{ .roleAttributePath | quote }}
+            - name: OIDC_DEFAULT_ROLE
+              value: {{ .defaultRole | quote }}
+            - name: OIDC_CLIENT_ROLE_MAPPING
+              value: {{ .clientRoleMapping | default false | quote }}
+            - name: OIDC_AUTO_LOGIN
+              value: {{ .autoLogin | quote }}
+            - name: OIDC_HIDE_LOGOUT
+              value: {{ .hideLogout | default false | quote }}
+            - name: OIDC_REDIRECT_URI
+              value: {{ .redirectUri | quote }}
+            - name: OIDC_USERNAME_CLAIM
+              value: {{ .usernameClaim | quote }}
+            - name: OIDC_EMAIL_CLAIM
+              value: {{ .emailClaim | quote }}
+            - name: OIDC_CA_BUNDLE
+              value: {{ .caBundle | default "" | quote }}
+            - name: OIDC_INSECURE_SKIP_VERIFY
+              value: {{ .insecureSkipVerify | default false | quote }}
+            - name: OIDC_JWKS_URL
+              value: {{ .jwksUrl | default "" | quote }}
+            - name: OIDC_LOGOUT_URL
+              value: {{ .logoutUrl | default "" | quote }}
+            - name: OIDC_POST_LOGOUT_REDIRECT_URI
+              value: {{ .postLogoutRedirectUri | default "" | quote }}
+            - name: OIDC_DISCOVERY_URL
+              value: {{ .discoveryUrl | default "" | quote }}
+            - name: OIDC_ISSUER
+              value: {{ .issuer | default "" | quote }}
+            {{- end }}
+            {{- with .Values.core.extraEnv }}
+            {{/* Raw env entries — for secrets use valueFrom.secretKeyRef, never inline plaintext. */}}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.core.resources | nindent 12 }}
+          volumeMounts:
+            - name: app-data
+              mountPath: /app/data
+            {{- if .Values.core.alloy.enabled }}
+            - name: core-audit-logs
+              mountPath: /var/log/aegis
+            {{- end }}
+            {{- with .Values.core.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- with .Values.core.alloy }}
+        {{- if .enabled }}
+        - name: core-alloy
+          image: "{{ .image.repository }}:{{ .image.tag }}"
+          imagePullPolicy: {{ .image.pullPolicy }}
+          {{- with .securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - run
+            - --server.http.listen-addr=0.0.0.0:{{ .httpPort }}
+            - --storage.path=/var/lib/alloy
+            - /etc/alloy/config.alloy
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: alloy-http
+              containerPort: {{ .httpPort }}
+              protocol: TCP
+          livenessProbe:
+            tcpSocket:
+              port: alloy-http
+            {{- toYaml .livenessProbe | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: alloy-http
+            {{- toYaml .readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          volumeMounts:
+            - name: core-alloy-config
+              mountPath: /etc/alloy/config.alloy
+              subPath: config.alloy
+              readOnly: true
+            - name: core-audit-logs
+              mountPath: /var/log/aegis
+              readOnly: true
+            - name: core-alloy-state
+              mountPath: /var/lib/alloy
+            - name: core-alloy-tmp
+              mountPath: /tmp
+        {{- end }}
+        {{- end }}
+      volumes:
+        - name: app-data
+          {{- if .Values.core.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.core.persistence.existingClaim | default (include "aegis.resourceName" (list . "-core-data")) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.core.alloy.enabled }}
+        # Per-pod, disk-backed: survives container restarts, discarded with the pod.
+        - name: core-audit-logs
+          emptyDir:
+            sizeLimit: {{ .Values.core.alloy.auditLogs.sizeLimit }}
+        - name: core-alloy-state
+          emptyDir:
+            sizeLimit: {{ .Values.core.alloy.state.sizeLimit }}
+        # Scratch for the sidecar's read-only root filesystem.
+        - name: core-alloy-tmp
+          emptyDir:
+            sizeLimit: {{ .Values.core.alloy.tmp.sizeLimit }}
+        - name: core-alloy-config
+          configMap:
+            name: {{ include "aegis.resourceName" (list . "-core-alloy-config") }}
+        {{- end }}
+        {{- with .Values.core.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

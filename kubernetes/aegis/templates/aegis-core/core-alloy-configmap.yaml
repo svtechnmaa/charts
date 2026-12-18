@@ -1,0 +1,69 @@
+{{- if .Values.core.alloy.enabled }}
+{{- include "aegis.core.alloy.validate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aegis.resourceName" (list . "-core-alloy-config") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-core
+data:
+  # Spec 015 FR-007: Core audit JSONL ($AUDIT_LOG_DIR/YYYY/MM/DD.log) → the
+  # selected Loki store, as an operator-only stream separate from AAA
+  # (job="aegis-core-audit"; no tenant label — audit files carry no
+  # authoritative tenant attribution). Lines are shipped unchanged. Positions
+  # live under --storage.path=/var/lib/alloy (core-alloy-state emptyDir).
+  config.alloy: |
+    local.file_match "core_audit" {
+      path_targets = [{
+        __path__ = "/var/log/aegis/**/*.log",
+      }]
+      sync_period = {{ .Values.core.alloy.syncPeriod | quote }}
+    }
+
+    // Reads new files from the beginning (no positions yet), so lines Core
+    // wrote before Alloy started are still collected.
+    loki.source.file "core_audit" {
+      targets    = local.file_match.core_audit.targets
+      forward_to = [loki.process.core_audit.receiver]
+    }
+
+    loki.process "core_audit" {
+      forward_to = [loki.write.loki.receiver]
+
+      stage.json {
+        expressions = {
+          timestamp = "timestamp",
+        }
+      }
+
+      // Malformed or missing timestamps keep the scrape time (skip) instead
+      // of stalling the pipeline; the raw line is still shipped unchanged.
+      stage.timestamp {
+        source            = "timestamp"
+        format            = "RFC3339"
+        fallback_formats  = ["RFC3339Nano"]
+        action_on_failure = "skip"
+      }
+
+      // One stream per pod across daily rollover; the path is not a label.
+      stage.label_drop {
+        values = ["filename"]
+      }
+
+      stage.static_labels {
+        values = {
+          job = "aegis-core-audit",
+        }
+      }
+    }
+
+    loki.write "loki" {
+      external_labels = {
+        namespace = sys.env("POD_NAMESPACE"),
+        pod       = sys.env("POD_NAME"),
+      }
+      {{- include "aegis.alloy.writeEndpoint" (dict "url" (include "aegis.logdb.pushUrl" .) "write" .Values.core.alloy.write) | nindent 6 }}
+    }
+{{- end }}

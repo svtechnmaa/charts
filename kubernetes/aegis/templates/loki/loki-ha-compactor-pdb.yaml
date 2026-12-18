@@ -1,0 +1,21 @@
+{{- if .Values.lokiHa.enabled }}
+{{- include "aegis.loki.validate" . }}
+{{- $sub := index .Subcharts "lokiHa" }}
+# Spec 015 topology table: compactor PDB maxUnavailable: 1. loki 19.0.3 does
+# not render one, so the parent owns it (no second PDB can select these pods).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "loki.fullname" $sub }}-compactor
+  namespace: {{ include "loki.namespace" $sub }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-loki-ha
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "loki.name" $sub }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: compactor
+{{- end }}

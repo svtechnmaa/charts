@@ -1,0 +1,42 @@
+{{- if .Values.agent.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aegis.resourceName" (list . "-agent-svc") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-agent
+  {{- with .Values.agent.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.agent.service.type }}
+  {{- if .Values.agent.service.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.agent.service.loadBalancerIP }}
+  {{- end }}
+  {{- if or (eq .Values.agent.service.type "LoadBalancer") (eq .Values.agent.service.type "NodePort") }}
+  {{/* externalTrafficPolicy is only valid on LoadBalancer/NodePort Services — the
+       Kubernetes API rejects it on ClusterIP ("may only be set for externally-
+       accessible services"). Every current env value file uses LoadBalancer
+       here, but guard it in case that's ever overridden. */}}
+  externalTrafficPolicy: {{ .Values.agent.service.externalTrafficPolicy }}
+  {{- end }}
+  ports:
+    - name: tacacs
+      port: {{ .Values.agent.service.tacacsPort }}
+      targetPort: tacacs
+      protocol: TCP
+    - name: radius-auth
+      port: {{ .Values.agent.service.radiusAuthPort }}
+      targetPort: radius-auth
+      protocol: UDP
+    - name: radius-acct
+      port: {{ .Values.agent.service.radiusAcctPort }}
+      targetPort: radius-acct
+      protocol: UDP
+  selector:
+    {{- include "aegis.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-agent
+{{- end }}

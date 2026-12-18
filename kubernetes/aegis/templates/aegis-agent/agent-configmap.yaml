@@ -1,0 +1,68 @@
+{{- if .Values.agent.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aegis.resourceName" (list . "-agent-alloy-config") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: aegis-agent
+data:
+  config.alloy: |
+    local.file_match "tacacs_logs" {
+      path_targets = [{
+        __path__ = "/var/log/tacplus-ng/aaa/**/*.log",
+      }]
+      sync_period = "10s"
+    }
+
+    loki.source.file "tacacs" {
+      targets    = local.file_match.tacacs_logs.targets
+      forward_to = [loki.process.tacacs.receiver]
+    }
+
+    loki.process "tacacs" {
+      forward_to = [loki.write.loki.receiver]
+
+      stage.regex {
+        expression = `/var/log/tacplus-ng/aaa/(?P<tenant>[^/]+)/`
+        source     = "filename"
+      }
+
+      stage.json {
+        expressions = {
+          timestamp = "timestamp",
+          log_type  = "log_type",
+        }
+      }
+
+      stage.timestamp {
+        source           = "timestamp"
+        format           = "RFC3339"
+        fallback_formats = ["RFC3339Nano", "2006-01-02T15:04:05.999999Z07:00"]
+      }
+
+      stage.labels {
+        values = {
+          tenant_id = "tenant",
+          log_type  = "log_type",
+        }
+      }
+
+      stage.static_labels {
+        values = {
+          job = "tacacs",
+        }
+      }
+    }
+
+    loki.write "loki" {
+      {{- if .Values.agent.alloy.state.enabled }}
+      {{- include "aegis.alloy.writeEndpoint" (dict "url" (include "aegis.logdb.pushUrl" .) "write" .Values.agent.alloy.write) | nindent 6 }}
+      {{- else }}
+      endpoint {
+        url = "{{ include "aegis.logdb.pushUrl" . }}"
+      }
+      {{- end }}
+    }
+{{- end }}
