@@ -33,7 +33,11 @@ spec:
         - -ec
         - |
             {{- range $repoVolumes }}
-            chown -R "$VOLUME_OWNER" {{ .path | quote }}
+            if [ -f {{ printf "%s/completed" .path | quote }} ]; then
+                echo {{ printf "%s already completed; keep existing ownership" .path | quote }}
+            else
+                chown -R "$VOLUME_OWNER" {{ .path | quote }}
+            fi
             {{- end }}
         env:
         - name: VOLUME_OWNER

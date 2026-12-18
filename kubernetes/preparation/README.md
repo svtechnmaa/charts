@@ -69,7 +69,11 @@ so an unsuccessful initialization no longer reports a successful Job. Storage
 that rejects `chown` (for example, root-squashed NFS) needs permissions provisioned
 by the storage administrator instead.
 
-The `completed` check is unchanged: an existing marker skips the copy. This Job
+Each volume with an existing `completed` file skips ownership preparation, so
+its existing file owners and modes are preserved. Only volumes without the
+marker receive recursive ownership preparation.
+
+The copy container keeps its existing `completed` check. This Job
 does not automatically refresh existing source, remove old files, or restart
 consumers. Back up the volume before deliberately removing the marker to recopy;
 `cp -r` can overwrite matching files and retains destination-only files.
