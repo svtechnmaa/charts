@@ -100,7 +100,7 @@ spec:
             SATELLITE_NAME_ORIGIN=${RELEASE_NAME}-${CHART_NAME}-satellite
             FULL_POD_NAME=${POD_NAME}.${CHART_NAME}-satellite-headless.${NAMESPACE}.svc.${CLUSTER_DOMAIN}
             COMMON_NAME=${POD_NAME}
-            POD_INDEX=${POD_NAME: -1}
+            POD_INDEX=${POD_NAME##*-}
             ZONE_INDEX=$(($POD_INDEX/2))
             SATELLITE_ZONE_NAME=${ZONE}-${ZONE_INDEX}
             ROLE="satellite"
@@ -139,9 +139,24 @@ spec:
             }
             EOF
 
-            # Create new satellite zone file
+            # Create new satellite zone file: this pod plus every other member pod of the zone that
+            # is in DNS of the headless service, reachable or not (with
+            # satellite.headlessService.publishNotReadyAddresses every existing pod, otherwise only
+            # Ready ones; the sidecar adds a peer that becomes Ready later).
+            # Both satellites of a zone must always list each other: a satellite without the
+            # Endpoint of its peer does not accept it as zone member, both then check every host of
+            # the zone and send duplicate results to the masters. A member that is down is fine:
+            # Icinga2 HA gives all its checks to the connected one. The sidecar keeps it current.
             CONF_FILE="/tmp/zone-config/${ZONE}.conf"
             /opt/zone-manager/zone-manager.sh generate_satellite_endpoint ${CONF_FILE} ${ZONE} ${COMMON_NAME} ${FULL_POD_NAME} ${PARENT_ZONE}
+            SAT_DOMAIN=${CHART_NAME}-satellite-headless.${NAMESPACE}.svc.${CLUSTER_DOMAIN}
+            SAT_INDEX=${POD_NAME##*-}
+            for member in "${POD_NAME%-*}-$(( SAT_INDEX / 2 * 2 ))" "${POD_NAME%-*}-$(( SAT_INDEX / 2 * 2 + 1 ))"; do
+              if [[ "$member" != "$POD_NAME" ]] && getent hosts "${member}.${SAT_DOMAIN}" > /dev/null; then
+                log "Zone member ${member} exists, adding it to ${CONF_FILE}"
+                /opt/zone-manager/zone-manager.sh generate_satellite_endpoint ${CONF_FILE} ${ZONE} ${member} ${member}.${SAT_DOMAIN} ${PARENT_ZONE}
+              fi
+            done
             log "Create symbolic link for $CONF_FILE to /etc/icinga2/"
             ln -sf $CONF_FILE /etc/icinga2/${ZONE}.conf
             # Update icinga2.conf to include /etc/icinga2/${ZONE}.conf
@@ -153,6 +168,7 @@ spec:
             # Add curl into reload
             log "Add reload script to reload icinga2 config and restart icinga2 process"
             cat << EOF > /usr/bin/reload
+            echo "WARNING: this restarts icinga2 directly. Do not use it right after a config change: the node reloads by itself after the config sync." >&2
             icinga2 daemon -C > /dev/null 2>&1
             exit_code=\$?
             if [[ \$exit_code -eq 0 ]]; then
@@ -163,7 +179,7 @@ spec:
               exit 1
             fi
             url="https://localhost:5665/v1/actions/restart-process?pretty=1"
-            curl -k -s -S -i -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"
+            curl -k -s -S -i -u "\${ICINGA2_API_USER}:\${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"  # gitleaks:allow
             EOF
 
             # Add script to reload satellite
@@ -172,13 +188,14 @@ spec:
             chmod -R 775 /usr/bin/reload-satellite
             chown icinga:icinga /usr/bin/reload-satellite
             cat << EOF > /usr/bin/reload-satellite
+            echo "WARNING: this restarts the satellites directly. Do not use it right after a config change: a satellite reloads by itself after the config sync." >&2
             echo 'Restarting satellite...'
             SATELLITE_LIST=\$(dig srv +search +short icinga2-satellite-headless |awk '{print \$4}' | uniq | sed 's/.$//g')
             for SATELLITE in \${SATELLITE_LIST}
             do
             satellite_index=\$(echo "\$SATELLITE" | cut -d'.' -f1  | awk -F'-' '{print \$NF}')
             url="https://${SATELLITE_NAME_ORIGIN}-\${satellite_index}.icinga2-satellite-headless.${NAMESPACE}:5665/v1/actions/restart-process?pretty=1"
-            curl -k -s -S -i -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"
+            curl -k -s -S -i -u "\${ICINGA2_API_USER}:\${ICINGA2_API_PASSWORD}" -H 'Accept: application/json' -X POST "\$url"  # gitleaks:allow
             done
             EOF
 
@@ -252,25 +269,25 @@ spec:
             timeoutSeconds: {{ .Values.master.livenessProbe.timeoutSeconds }}
             successThreshold: {{ .Values.master.livenessProbe.successThreshold }}
             failureThreshold: {{ .Values.master.livenessProbe.failureThreshold }}
-          {{- else if .Values.master.customLivenessProbe }}
-          livenessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.master.customLivenessProbe "context" $) | nindent 12 }}
+          {{- else if .Values.satellite.customLivenessProbe }}
+          livenessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.satellite.customLivenessProbe "context" $) | nindent 12 }}
           {{- end }}
 
-          {{- if .Values.master.readinessProbe.enabled }}
+          {{- if .Values.satellite.readinessProbe.enabled }}
           readinessProbe:
             exec:
               command:
                 - bash
                 - -c
                 - |
-                  curl -k -s -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" https://localhost:5665/v1
-            initialDelaySeconds: {{ .Values.master.readinessProbe.initialDelaySeconds }}
-            periodSeconds: {{ .Values.master.readinessProbe.periodSeconds }}
-            timeoutSeconds: {{ .Values.master.readinessProbe.timeoutSeconds }}
-            successThreshold: {{ .Values.master.readinessProbe.successThreshold }}
-            failureThreshold: {{ .Values.master.readinessProbe.failureThreshold }}
-          {{- else if .Values.master.customReadinessProbe }}
-          readinessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.master.customReadinessProbe "context" $) | nindent 12 }}
+                  curl -k -s -f -u "${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}" https://localhost:5665/v1 -o /dev/null
+            initialDelaySeconds: {{ .Values.satellite.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.satellite.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.satellite.readinessProbe.timeoutSeconds }}
+            successThreshold: {{ .Values.satellite.readinessProbe.successThreshold }}
+            failureThreshold: {{ .Values.satellite.readinessProbe.failureThreshold }}
+          {{- else if .Values.satellite.customReadinessProbe }}
+          readinessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.satellite.customReadinessProbe "context" $) | nindent 12 }}
           {{- end }}
 
           {{- if .Values.master.resources }}
@@ -318,84 +335,205 @@ spec:
             done
             log "Icinga2 is ready, start sidecar container"
 
-            # Determine this pod's zone and the 2 pod ordinals that belong to it
-            POD_INDEX=${POD_NAME: -1}
+            # Zone membership watcher. Members of this pod's zone = the pods <base>-2k and
+            # <base>-2k+1 present in DNS of the headless service (every existing pod with
+            # satellite.headlessService.publishNotReadyAddresses, otherwise Ready ones), not the
+            # ones answering on :5665:
+            # - both satellites of a zone must list each other, otherwise neither accepts the other
+            #   as zone member and both check every host (duplicate results in the database);
+            # - a member that is down or restarting stays listed: Icinga2 HA gives all its checks
+            #   to the connected one, nothing to reload;
+            # - a new member is added at once; a member is removed only once its pod is gone for
+            #   ZONE_MEMBER_REMOVE_AFTER seconds (scale down), not while it restarts (a restart
+            #   that leaves DNS, publishNotReadyAddresses false, is shorter than that).
+            # Reload guard: never restart icinga2 while a master may be syncing config to it (this
+            # pod or a master started less than RELOAD_QUIET_SECONDS ago, or a master not
+            # answering). An external restart during that copy leaves api/zones half-copied and
+            # Icinga2 never repairs it. After GUARD_MAX_POSTPONE seconds of postponing, a master
+            # that does not answer is ignored (WARNING), so a master that is down for good does not
+            # block the reload for ever. A master or the local icinga2 that started less than
+            # RELOAD_QUIET_SECONDS ago always postpones, forced or not.
+            POD_INDEX=${POD_NAME##*-}
             ZONE_INDEX=$((POD_INDEX/2))
             SATELLITE_ZONE_NAME="${ZONE}-${ZONE_INDEX}"
-            HEADLESS_SVC="icinga2-satellite-headless"
+            SAT_DOMAIN="${CHART_NAME}-satellite-headless.${NAMESPACE}.svc.${CLUSTER_DOMAIN}"
             POD_BASENAME="${POD_NAME%-*}"
             PEER0="${POD_BASENAME}-$((ZONE_INDEX*2))"
             PEER1="${POD_BASENAME}-$((ZONE_INDEX*2+1))"
             CONF_FILE="/tmp/zone-config/${SATELLITE_ZONE_NAME}.conf"
+            MASTER_HOSTS=""
+            for ((i = 0; i < MASTER_REPLICAS; i++)); do
+              MASTER_HOSTS+=" ${RELEASE_NAME}-${CHART_NAME}-master-${i}.${CHART_NAME}-headless.${NAMESPACE}.svc.${CLUSTER_DOMAIN}"
+            done
+            REMOVE_AFTER=${ZONE_MEMBER_REMOVE_AFTER:-300}
+            QUIET=${RELOAD_QUIET_SECONDS:-60}
+            MAX_POSTPONE=${GUARD_MAX_POSTPONE:-600}
+            # Basic auth as a header, not user:password@ in the URL (a / ? # @ in the password
+            # breaks the URL and the credentials would show up in it). The API certificates are
+            # not verified: this sidecar has no CA mounted and localhost cannot match the CN.
+            AUTH_HEADER="Authorization: Basic $(printf '%s:%s' "$ICINGA2_API_USER" "$ICINGA2_API_PASSWORD" | base64 | tr -d '\n')"
 
-            log "Monitoring zone ${SATELLITE_ZONE_NAME} (expected members: ${PEER0}, ${PEER1})"
+            log "Watching zone ${SATELLITE_ZONE_NAME} (members: ${PEER0}, ${PEER1}; remove after ${REMOVE_AFTER}s; reload quiet ${QUIET}s, max postponed ${MAX_POSTPONE}s; masters:${MASTER_HOSTS})"
 
-            # Prints, one per line, whichever of PEER0/PEER1 currently accept
-            # connections on the icinga2 port (i.e. are up and reachable).
-            get_active_endpoints() {
-              local peer
-              for peer in "$PEER0" "$PEER1"; do
-                if nc -zvw3 "${peer}.${HEADLESS_SVC}.${NAMESPACE}.svc.cluster.local" 5665 2>/dev/null; then
-                  echo "$peer"
+            pod_exists() {
+              [[ "$1" == "$POD_NAME" ]] || getent hosts "$1.${SAT_DOMAIN}" > /dev/null 2>&1
+            }
+
+            conf_members() {
+              [[ -f "$CONF_FILE" ]] || return 0
+              grep -oE 'object Endpoint "[^"]+"' "$CONF_FILE" | sed -E 's/object Endpoint "([^"]+)"/\1/' | sort -u
+            }
+
+            # Seconds since program_start of the icinga2 at $1, fails if its API does not answer
+            uptime_of() {
+              local start
+              start=$(wget -q -T 5 -O - --no-check-certificate --header='Accept: application/json' \
+                --header="$AUTH_HEADER" \
+                "https://$1:5665/v1/status/IcingaApplication" 2>/dev/null \
+                | grep -oE '"program_start":[0-9.]+' | cut -d: -f2)
+              [[ -n "$start" ]] || return 1
+              echo $(( $(date +%s) - ${start%.*} ))
+            }
+
+            # Returns 0 when no master can be sending config to this satellite right now, 1 (busy)
+            # when one can. Every master and the local icinga2 are checked (no early return), GUARD
+            # lists all reasons. $1 = normal: a master that does not answer is busy (it may be
+            # restarting and about to sync). $1 = force (after GUARD_MAX_POSTPONE): such a master
+            # is not busy, so one that is down for good does not block the reload for ever; the
+            # masters ignored this way are listed in IGNORED and NOT logged here: the caller
+            # logs them once per attempt (the forced check runs every 5 s while it is postponed, and
+            # again in reload_icinga2). A master or the local icinga2 that started less than QUIET
+            # seconds ago is busy in both modes, and so is a local icinga2 that does not answer.
+            # Masters first, this satellite last: the answer that decides is the freshest one when
+            # the restart follows.
+            sync_quiet() {
+              local mode="${1:-normal}" up host busy=0 reasons="" ignored=""
+              for host in $MASTER_HOSTS; do
+                if ! up=$(uptime_of "$host"); then
+                  if [[ "$mode" == "force" ]]; then
+                    ignored+="${ignored:+, }${host%%.*}"
+                  else
+                    reasons+="${reasons:+, }${host%%.*} not answering"; busy=1
+                  fi
+                elif [[ $up -lt $QUIET ]]; then
+                  reasons+="${reasons:+, }${host%%.*} started ${up}s ago"; busy=1
                 fi
               done
+              if ! up=$(uptime_of localhost); then
+                reasons+="${reasons:+, }local icinga2 API not answering"; busy=1
+              elif [[ $up -lt $QUIET ]]; then
+                reasons+="${reasons:+, }local icinga2 started ${up}s ago"; busy=1
+              fi
+              GUARD="$reasons"
+              IGNORED="$ignored"
+              return $busy
             }
 
-            # Reload the local icinga2 process so it picks up the updated CONF_FILE
+            # $1 = force: the guard ignores masters that do not answer (postponed longer than
+            # MAX_POSTPONE), it still waits for a recent start
             reload_icinga2() {
-              local url="https://${ICINGA2_API_USER}:${ICINGA2_API_PASSWORD}@localhost:5665/v1/actions/restart-process?pretty=1"
-              log "Reloading local icinga2 to pick up ${CONF_FILE} changes"
-              if wget -q -O /dev/null \
-                  --no-check-certificate \
-                  --header='Accept: application/json' \
-                  --post-data='' \
-                  "$url"; then
-                log "icinga2 restart-process request sent successfully"
-              else
-                log "WARNING: icinga2 restart-process request failed"
+              # Checked again right before the restart: a master may have restarted while the
+              # caller's check ran.
+              if ! sync_quiet "${1:-normal}"; then
+                log "Reload postponed at the last check: ${GUARD}${IGNORED:+; not answering, ignored: ${IGNORED}}"
+                return 1
               fi
+              [[ -z "$IGNORED" ]] || log "Masters not answering, ignored (forced mode): ${IGNORED}"
+              log "Reloading local icinga2 to pick up ${CONF_FILE} changes"
+              if wget -q -T 60 -O /dev/null --no-check-certificate \
+                  --header='Accept: application/json' --header="$AUTH_HEADER" --post-data='' \
+                  "https://localhost:5665/v1/actions/restart-process"; then
+                log "icinga2 restart-process request sent successfully"
+                return 0
+              fi
+              log "WARNING: icinga2 restart-process request failed, retrying"
+              return 1
             }
 
+            # Own name in DNS: when it does not resolve, a peer missing from DNS says nothing about
+            # the peer (DNS / CoreDNS outage), so the zone members are left alone for this pass.
+            own_resolves() {
+              getent hosts "${POD_NAME}.${SAT_DOMAIN}" > /dev/null 2>&1
+            }
+
+            declare -A MISSING_SINCE=()
+            RELOAD_PENDING=0
+            POSTPONED_SINCE=0
             while true; do
-              ACTIVE_ENDPOINTS="$(get_active_endpoints)"
-              ACTIVE_COUNT=$(printf '%s\n' "$ACTIVE_ENDPOINTS" | grep -c . || true)
-
-              PREV_ENDPOINTS=""
-              if [[ -f "$CONF_FILE" ]]; then
-                PREV_ENDPOINTS="$(grep -oE 'object Endpoint "[^"]+"' "$CONF_FILE" | sed -E 's/object Endpoint "([^"]+)"/\1/' | sort -u)"
+              now=$(date +%s)
+              if ! own_resolves; then
+                log "WARNING: ${POD_NAME}.${SAT_DOMAIN} does not resolve (DNS outage? pod not Ready?), zone members left unchanged"
+                # Restart the "gone for REMOVE_AFTER" clocks: the outage time says nothing about the
+                # peers, none may be removed on the first pass after DNS recovers. A pending reload
+                # is not lost (RELOAD_PENDING stays set); it waits for DNS like the rest, since the
+                # guard reaches the masters by name.
+                MISSING_SINCE=()
+                sleep 30
+                continue
               fi
-              CURRENT_COUNT=$(printf '%s\n' "$PREV_ENDPOINTS" | grep -c . || true)
-
-              if [[ "$ACTIVE_COUNT" -ne "$CURRENT_COUNT" ]]; then
-                log "Zone ${SATELLITE_ZONE_NAME}: endpoint count changed (was ${CURRENT_COUNT}, now ${ACTIVE_COUNT}: ${ACTIVE_ENDPOINTS//$'\n'/, }) - reconciling ${CONF_FILE}"
-
-                # Endpoints that became active: add them via zone-manager.sh
-                while read -r ep; do
-                  [[ -z "$ep" ]] && continue
-                  if ! grep -qxF "$ep" <<<"$PREV_ENDPOINTS"; then
-                    log "Endpoint ${ep} became active, generating it in ${CONF_FILE}"
-                    FULL_HOST="${ep}.${HEADLESS_SVC}.${NAMESPACE}.svc.cluster.local"
-                    /opt/zone-manager/zone-manager.sh generate_satellite_endpoint "$CONF_FILE" "$SATELLITE_ZONE_NAME" "$ep" "$FULL_HOST" "$PARENT_ZONE"
+              members="$(conf_members)"
+              for peer in $(printf '%s\n' "$PEER0" "$PEER1" | sort -u); do
+                if pod_exists "$peer"; then
+                  unset 'MISSING_SINCE[$peer]'
+                  if ! grep -qxF "$peer" <<<"$members"; then
+                    log "Zone member ${peer} exists, adding it to ${CONF_FILE}"
+                    /opt/zone-manager/zone-manager.sh generate_satellite_endpoint "$CONF_FILE" "$SATELLITE_ZONE_NAME" "$peer" "${peer}.${SAT_DOMAIN}" "$PARENT_ZONE"
+                    RELOAD_PENDING=1
                   fi
-                done <<<"$ACTIVE_ENDPOINTS"
-
-                # Endpoints that are no longer active: remove them via zone-manager.sh
-                while read -r ep; do
-                  [[ -z "$ep" ]] && continue
-                  if ! grep -qxF "$ep" <<<"$ACTIVE_ENDPOINTS"; then
-                    log "Endpoint ${ep} no longer active, removing it from ${CONF_FILE}"
-                    /opt/zone-manager/zone-manager.sh remove_endpoint "$CONF_FILE" "$SATELLITE_ZONE_NAME" "$ep"
+                elif grep -qxF "$peer" <<<"$members"; then
+                  : "${MISSING_SINCE[$peer]:=$now}"
+                  gone=$(( now - MISSING_SINCE[$peer] ))
+                  if [[ $gone -ge $REMOVE_AFTER ]]; then
+                    log "Zone member ${peer} gone for ${gone}s, removing it from ${CONF_FILE}"
+                    /opt/zone-manager/zone-manager.sh remove_endpoint "$CONF_FILE" "$SATELLITE_ZONE_NAME" "$peer"
+                    unset 'MISSING_SINCE[$peer]'
+                    RELOAD_PENDING=1
+                  else
+                    log "Zone member ${peer} has no pod for ${gone}s (removed after ${REMOVE_AFTER}s)"
                   fi
-                done <<<"$PREV_ENDPOINTS"
+                fi
+              done
 
-                reload_icinga2
+              if [[ $RELOAD_PENDING -eq 1 ]]; then
+                GUARD=""
+                [[ $POSTPONED_SINCE -gt 0 ]] || POSTPONED_SINCE=$now
+                if sync_quiet; then
+                  if reload_icinga2; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
+                elif [[ $(( $(date +%s) - POSTPONED_SINCE )) -ge $MAX_POSTPONE ]]; then
+                  NORMAL_GUARD="$GUARD"
+                  if sync_quiet force; then
+                    log "WARNING: reload postponed for over ${MAX_POSTPONE}s (${NORMAL_GUARD}), reloading anyway (unreachable masters ignored)"
+                    if reload_icinga2 force; then RELOAD_PENDING=0; POSTPONED_SINCE=0; fi
+                  else
+                    log "Reload postponed (forced mode): ${GUARD}${IGNORED:+; not answering, ignored: ${IGNORED}}"
+                    sleep 5
+                    continue
+                  fi
+                else
+                  log "Reload postponed: ${GUARD} (a master may be syncing config to this satellite)"
+                  sleep 5
+                  continue
+                fi
               fi
-
               sleep 30
             done
           env:
           - name: NAMESPACE
             value: {{ .Release.Namespace }}
+          - name: RELEASE_NAME
+            value: {{ .Release.Name }}
+          - name: CHART_NAME
+            value: {{ .Chart.Name }}
+          - name: CLUSTER_DOMAIN
+            value: {{ .Values.clusterDomain | quote }}
+          - name: MASTER_REPLICAS
+            value: {{ include "common.replicas" ( dict "replicaCount" .Values.master.replicaCount "global" .Values.global ) | quote }}
+          - name: ZONE_MEMBER_REMOVE_AFTER
+            value: {{ .Values.satellite.zoneWatcher.removeAfterSeconds | quote }}
+          - name: RELOAD_QUIET_SECONDS
+            value: {{ .Values.satellite.zoneWatcher.reloadQuietSeconds | quote }}
+          - name: GUARD_MAX_POSTPONE
+            value: {{ .Values.satellite.zoneWatcher.reloadMaxPostponeSeconds | quote }}
           - name: POD_NAME
             valueFrom:
               fieldRef:
