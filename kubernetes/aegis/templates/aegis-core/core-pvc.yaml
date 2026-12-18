@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "aegis.core.fullname" . }}-data
+  name: {{ include "aegis.resourceName" (list . "-core-data") }}
   namespace: {{ .Release.Namespace }}
   annotations:
     # Preserve this PVC across helm upgrade/rollback cycles.

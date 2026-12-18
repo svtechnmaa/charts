@@ -87,6 +87,10 @@
           "description": "UI base path must start and end with a slash. Examples: /, /aegis/, /portal/aegis/."
         },
         "portalThemeDelegation": {"type": "boolean"},
+        "tls": {
+          "type": "object",
+          "properties": {"existingSecret": {"type": "string"}}
+        },
         "service": {
           "type": "object",
           "properties": {
@@ -113,7 +117,8 @@
             "tacacsPort": {"$ref": "#/definitions/port"},
             "radiusAuthPort": {"$ref": "#/definitions/port"},
             "radiusAcctPort": {"$ref": "#/definitions/port"},
-            "externalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"}
+            "externalTrafficPolicy": {"$ref": "#/definitions/trafficPolicy"},
+            "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
           }
         },
         "alloy": {

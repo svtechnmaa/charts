@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/component: aegis-loki
 spec:
   replicas: 1
-  serviceName: {{ include "aegis.loki.fullname" . }}-svc
+  serviceName: {{ include "aegis.resourceName" (list . "-loki-svc") }}
   selector:
     matchLabels:
       {{- include "aegis.selectorLabels" . | nindent 6 }}
@@ -99,7 +99,7 @@ spec:
       volumes:
         - name: loki-config
           configMap:
-            name: {{ include "aegis.loki.fullname" . }}-config
+            name: {{ include "aegis.resourceName" (list . "-loki-config") }}
         {{- with .Values.loki.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

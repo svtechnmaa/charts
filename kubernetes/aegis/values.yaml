@@ -118,7 +118,8 @@ core:
     # Client-role claims (xPortal claims mode): read the verified ACCESS token's
     # resource_access.<clientId>.roles and match each by exact name to Aegis
     # roles (native or home-*). Replaces roleAttributePath/defaultRole; unmapped
-    # users get no role. Needs issuer or discoveryUrl. See documentation/XPORTAL_IAM.md §2a.
+    # users get no role. Needs issuer or discoveryUrl. See
+    # https://github.com/svtechnmaa/aegis/blob/main/documentation/XPORTAL_IAM.md §2a.
     clientRoleMapping: false
     autoLogin: false                 # Skip the local form, redirect straight to the IdP
     # Hide the sidebar "Sign out" item for every user of this deployment (SSO and local-login
@@ -202,7 +203,8 @@ core:
   # delivery acknowledgements, and unshipped lines are lost on pod
   # replacement. Exceeding a sizeLimit evicts the pod — size auditLogs for the
   # audit_log_retention_days setting (Core deletes older files itself; that
-  # cleanup is unrelated to Loki retention). See documentation/LOKI_HA.md.
+  # cleanup is unrelated to Loki retention). See
+  # https://github.com/svtechnmaa/aegis/blob/main/documentation/LOKI_HA.md.
   # ---------------------------------------------------------------------------
   alloy:
     enabled: false
@@ -231,7 +233,7 @@ core:
       minBackoffPeriod: "500ms"
       maxBackoffPeriod: "5m"
       maxBackoffRetries: 10
-    # Same UID/GID as Core (backend/Dockerfile) so the shared emptyDir is
+    # Same UID/GID as the Core image so the shared emptyDir is
     # writable by Core and readable by Alloy under the pod fsGroup 10001.
     # Read-only root filesystem: Alloy writes only its positions
     # (core-alloy-state, /var/lib/alloy) and scratch files (core-alloy-tmp, /tmp).
@@ -310,7 +312,16 @@ ui:
     tag: "1.4.22"
     pullPolicy: Always
 
+  # HTTPS certificate. existingSecret names a kubernetes.io/tls Secret (keys
+  # tls.crt and tls.key) in the release namespace, e.g. one issued by
+  # cert-manager. Empty (default): a self-signed certificate is generated at pod
+  # start by the openssl initContainer below. A renewed Secret is picked up
+  # when the UI pod restarts.
+  tls:
+    existingSecret: ""
+
   # Self-signed TLS certificate generated at pod start via openssl initContainer
+  # (only when ui.tls.existingSecret is empty)
   openssl:
     image: mirror.gcr.io/alpine/openssl:3.5.10
 
@@ -330,6 +341,7 @@ ui:
     type: LoadBalancer
     loadBalancerIP: ""   # Assign a specific VIP (MetalLB / kube-vip)
     httpPort: 80
+    # Also the port the HTTP→HTTPS redirect points to (omitted when 443).
     httpsPort: 443
     # "Cluster" (default) load-balances across all nodes and masks the real
     # client IP behind the node's IP. "Local" preserves the client source IP
@@ -377,7 +389,7 @@ ui:
   # USER (even when numeric) means kubelet still has to read the image
   # config to resolve it — pinning it here makes the check self-contained
   # in the pod spec. Must match the fixed uid/gid the image creates
-  # (frontend/Dockerfile).
+  # (the UI image's Dockerfile in the Aegis repository).
   securityContext:
     runAsNonRoot: true
     runAsUser: 10001
@@ -402,12 +414,13 @@ loki:
   #   ha         — the Distributed `lokiHa` dependency's Gateway
   # Switching mode changes client destinations only; it never migrates data.
   # Deployments are clean installations: migrating log history between stores
-  # is not supported (documentation/LOKI_HA.md §5).
+  # is not supported (Aegis documentation/LOKI_HA.md §5).
   mode: standalone
   # Decide at INSTALL time. persistence.enabled, size and storageClass render into the
   # StatefulSet's volumeClaimTemplates, which Kubernetes treats as immutable: changing any of
   # them on an existing release makes `helm upgrade` fail. It is not an in-place upgrade —
-  # follow "Changing Loki persistence on an existing release" in documentation/HELM.md
+  # follow "Changing Loki persistence on an existing release" in
+  # https://github.com/svtechnmaa/aegis/blob/main/documentation/HELM.md
   # (orphan-delete the StatefulSet first). Enabling persistence does not carry over logs
   # stored without it; Loki starts with an empty store.
   persistence:
@@ -456,8 +469,8 @@ loki:
   podAnnotations: {}
   # Matches the UID/GID core/ui/agent already run as. Loki's own storage path (/tmp/loki,
   # see templates/loki/loki-configmap.yaml) needs no root privilege; the pinned mirrored image's
-  # exact startup behavior under this UID is not verified offline — see the open Loki
-  # live-validation follow-up in specs/009-helm-chart-audit/tasks.md.
+  # exact startup behavior under this UID is not verified offline (open live-validation
+  # follow-up in the Aegis repository).
   # fsGroup: a freshly provisioned PVC mounted at /tmp/loki is typically root-owned; fsGroup makes
   # it group-writable by GID 10001 so Loki can create its data directories. OnRootMismatch skips
   # the recursive chown on restarts once ownership already matches (avoids slow starts on big PVCs).
@@ -479,10 +492,9 @@ loki:
 
 # ---------------------------------------------------------------------------
 # lokiHa — Distributed (HA) Loki from the maintained Grafana Community chart
-# (spec 015). The pinned `loki` 19.0.3 archive is not committed: run
-# `helm dependency build charts/aegis` and verify its SHA256
-# (documentation/LOKI_HA.md §1) before any render or deploy. Use values-ha.yaml
-# for the supported HA profile.
+# (spec 015). The pinned `loki` 19.0.3 archive is vendored in charts/ (SHA256
+# in Chart.yaml). Use values-ha.yaml for the supported HA profile; guide:
+# https://github.com/svtechnmaa/aegis/blob/main/documentation/LOKI_HA.md
 # ---------------------------------------------------------------------------
 lokiHa:
   enabled: false
@@ -516,8 +528,8 @@ agent:
   #   to bring it back. No helm upgrade needed. nodeSelector/tolerations also apply.
   # - Deployment: fixed number of pods (replicaCount), scheduled anywhere.
   # Only the matching template renders — the other is skipped entirely.
-  # Switching kind on a live release: see documentation/HELM.md, "Changing the
-  # agent workload kind".
+  # Switching kind on a live release: see "Changing the agent workload kind" in
+  # https://github.com/svtechnmaa/aegis/blob/main/documentation/HELM.md
   kind: DaemonSet
   replicaCount: 3        # Deployment only; ignored for DaemonSet
   # Rolling-update strategy for the DaemonSet variant. Keep maxSurge at 0: agents
@@ -558,6 +570,9 @@ agent:
   service:
     type: LoadBalancer
     loadBalancerIP: ""   # VIP for AAA traffic
+    # Annotations for the agent Service, e.g. a MetalLB address pool or a
+    # cloud load balancer setting.
+    annotations: {}
     # Service ports only: the daemon always listens on 49, 1812 and 1813, and
     # the Service forwards to those. Network devices must use the ports set here.
     tacacsPort: 49

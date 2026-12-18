@@ -112,7 +112,7 @@ spec:
             - name: INTERNAL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "aegis.core.fullname" . }}-credentials
+                  name: {{ include "aegis.resourceName" (list . "-core-credentials") }}
                   key: DB_PASSWORD
             {{- else }}
             {{- fail "core.db.password is required (or set core.db.existingPassword.name): the Core database password must not be empty" }}
@@ -136,7 +136,7 @@ spec:
             - name: AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "aegis.core.fullname" . }}-credentials
+                  name: {{ include "aegis.resourceName" (list . "-core-credentials") }}
                   key: AGENT_TOKEN
             {{- else }}
             {{- fail "core.agentToken is required (or set core.existingAgentToken.name): the shared pre-auth token for all agents must not be empty" }}
@@ -154,7 +154,7 @@ spec:
             - name: SECRET_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "aegis.core.fullname" . }}-credentials
+                  name: {{ include "aegis.resourceName" (list . "-core-credentials") }}
                   key: SECRET_KEY
             {{- else }}
             {{- fail "core.secretKey is required (or set core.existingSecretKey.name): the JWT signing key must not be empty, otherwise the backend falls back to an insecure built-in placeholder and all tokens become forgeable. Generate one with: python3 -c \"import secrets; print(secrets.token_hex(32))\"" }}
@@ -196,7 +196,7 @@ spec:
             - name: OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "aegis.core.fullname" $ }}-credentials
+                  name: {{ include "aegis.resourceName" (list $ "-core-credentials") }}
                   key: OIDC_CLIENT_SECRET
             {{- else }}
             {{- fail "core.oidc.clientSecret is required (or set core.oidc.existingClientSecret.name) when core.oidc.enabled is true: the OIDC client secret must not be empty" }}
@@ -322,7 +322,7 @@ spec:
         - name: app-data
           {{- if .Values.core.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: {{ .Values.core.persistence.existingClaim | default (printf "%s-data" (include "aegis.core.fullname" .)) }}
+            claimName: {{ .Values.core.persistence.existingClaim | default (include "aegis.resourceName" (list . "-core-data")) }}
           {{- else }}
           emptyDir: {}
           {{- end }}
@@ -340,7 +340,7 @@ spec:
             sizeLimit: {{ .Values.core.alloy.tmp.sizeLimit }}
         - name: core-alloy-config
           configMap:
-            name: {{ include "aegis.core.fullname" . }}-alloy-config
+            name: {{ include "aegis.resourceName" (list . "-core-alloy-config") }}
         {{- end }}
         {{- with .Values.core.extraVolumes }}
         {{- toYaml . | nindent 8 }}

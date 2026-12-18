@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "aegis.core.fullname" . }}-svc
+  name: {{ include "aegis.resourceName" (list . "-core-svc") }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "aegis.labels" . | nindent 4 }}

@@ -24,12 +24,32 @@ If the release name already contains the chart name it is not duplicated.
 {{- end }}
 
 {{/*
-Component-scoped fully-qualified names.
+Resource name: <fullname><suffix>, at most 63 characters (or the optional limit).
+A name that fits is returned unchanged; otherwise only the fullname part is
+shortened, so the suffix that tells resources apart is always kept.
+Usage: include "aegis.resourceName" (list . "-core-svc" [maxLength])
 */}}
-{{- define "aegis.core.fullname"  -}}{{ include "aegis.fullname" . }}-core{{- end }}
-{{- define "aegis.ui.fullname"    -}}{{ include "aegis.fullname" . }}-ui{{- end }}
-{{- define "aegis.loki.fullname"  -}}{{ include "aegis.fullname" . }}-loki{{- end }}
-{{- define "aegis.agent.fullname" -}}{{ include "aegis.fullname" . }}-agent{{- end }}
+{{- define "aegis.resourceName" -}}
+{{- $root := index . 0 -}}
+{{- $suffix := index . 1 -}}
+{{- $max := 63 -}}
+{{- if gt (len .) 2 -}}{{- $max = int (index . 2) -}}{{- end -}}
+{{- $base := include "aegis.fullname" $root -}}
+{{- if gt (add (len $base) (len $suffix) | int) $max -}}
+{{- $base = $base | trunc (sub $max (len $suffix) | int) | trimSuffix "-" -}}
+{{- end -}}
+{{- printf "%s%s" $base $suffix -}}
+{{- end }}
+
+{{/*
+Component-scoped fully-qualified names. The standalone Loki StatefulSet is
+limited to 52 characters: its pods carry a controller-revision-hash label of
+<name>-<10-character hash>, which must stay within 63.
+*/}}
+{{- define "aegis.core.fullname"  -}}{{ include "aegis.resourceName" (list . "-core") }}{{- end }}
+{{- define "aegis.ui.fullname"    -}}{{ include "aegis.resourceName" (list . "-ui") }}{{- end }}
+{{- define "aegis.loki.fullname"  -}}{{ include "aegis.resourceName" (list . "-loki" 52) }}{{- end }}
+{{- define "aegis.agent.fullname" -}}{{ include "aegis.resourceName" (list . "-agent") }}{{- end }}
 
 {{/*
 Chart label: <name>-<version> (used in helm.sh/chart).
@@ -97,10 +117,10 @@ loki.migration.allowCoexistence. Fails closed on contradictory settings.
 {{- end -}}
 {{- if $ha -}}
 {{- if not (hasKey (.Subcharts | default dict) "lokiHa") -}}
-{{- fail "lokiHa.enabled=true but the pinned loki 19.0.3 dependency is not built in charts/aegis/charts: run `helm dependency build charts/aegis` (documentation/LOKI_HA.md §1) before rendering or deploying" -}}
+{{- fail "lokiHa.enabled=true but the pinned loki 19.0.3 dependency archive is missing from the chart's charts/ directory: restore charts/loki-19.0.3.tgz or run `helm dependency build kubernetes/aegis` before rendering or deploying" -}}
 {{- end -}}
 {{- if semverCompare "<1.25.0-0" .Capabilities.KubeVersion.Version -}}
-{{- fail (printf "lokiHa requires Kubernetes >=1.25.0 (target cluster reports %s); standalone Loki still supports >=1.23" .Capabilities.KubeVersion.Version) -}}
+{{- fail (printf "lokiHa requires Kubernetes >=1.25.0 (target cluster reports %s); standalone Loki still supports >=1.24" .Capabilities.KubeVersion.Version) -}}
 {{- end -}}
 {{- include "aegis.lokiHa.validate" . -}}
 {{- end -}}
@@ -476,9 +496,8 @@ retention while still claiming HA. Reads the aliased subchart values.
        checked on the generated config in aegis.lokiHa.validateEffective. */ -}}
 {{- include "aegis.lokiHa.validateEffective" . -}}
 {{- $haFull := include "loki.fullname" (index .Subcharts "lokiHa") -}}
-{{- $f := include "aegis.fullname" . -}}
 {{- range $suffix := list "" "-core" "-core-svc" "-core-data" "-core-alloy-config" "-ui" "-ui-svc" "-ui-nginx-config" "-loki" "-loki-svc" "-loki-config" "-agent" "-agent-svc" "-agent-alloy-config" -}}
-{{- $name := printf "%s%s" $f $suffix -}}
+{{- $name := include "aegis.resourceName" (list $ $suffix (ternary 52 63 (eq $suffix "-loki"))) -}}
 {{- if or (eq $name $haFull) (hasPrefix (printf "%s-" $haFull) $name) -}}
 {{- fail (printf "lokiHa resource prefix %q collides with Aegis resource %q: change lokiHa.nameOverride/fullnameOverride" $haFull $name) -}}
 {{- end -}}
@@ -502,7 +521,7 @@ loki.enabled=false), preserving the legacy "omit LOGDB_URL" behavior.
       ($sub.Values.global.clusterDomain | default "cluster.local")
       $sub.Values.gateway.service.port -}}
 {{- else if .Values.loki.enabled -}}
-{{- printf "http://%s-svc:%v" (include "aegis.loki.fullname" .) .Values.loki.service.httpPort -}}
+{{- printf "http://%s:%v" (include "aegis.resourceName" (list . "-loki-svc")) .Values.loki.service.httpPort -}}
 {{- end -}}
 {{- end }}
 
@@ -515,7 +534,7 @@ managed store (see aegis.core.alloy.validate).
 {{- if eq (include "aegis.loki.mode" .) "ha" -}}
 {{- printf "%s/loki/api/v1/push" (include "aegis.logdb.baseUrl" .) -}}
 {{- else -}}
-{{- printf "http://%s-svc:%v/loki/api/v1/push" (include "aegis.loki.fullname" .) .Values.loki.service.httpPort -}}
+{{- printf "http://%s:%v/loki/api/v1/push" (include "aegis.resourceName" (list . "-loki-svc")) .Values.loki.service.httpPort -}}
 {{- end -}}
 {{- end }}
 
@@ -742,13 +761,13 @@ spec:
         - name: AGENT_TOKEN
           valueFrom:
             secretKeyRef:
-              name: {{ include "aegis.agent.fullname" . }}-credentials
+              name: {{ include "aegis.resourceName" (list . "-agent-credentials") }}
               key: AGENT_TOKEN
         {{- else }}
         {{- fail "agent.agentToken is required (or set agent.existingAgentToken.name) when agent.enabled is true: the shared pre-auth token must not be empty" }}
         {{- end }}
         - name: CONTROLLER_URL
-          value: "http://{{ include "aegis.core.fullname" . }}-svc:{{ .Values.core.service.port }}"
+          value: "http://{{ include "aegis.resourceName" (list . "-core-svc") }}:{{ .Values.core.service.port }}"
         - name: HEARTBEAT_INTERVAL
           value: {{ .Values.agent.heartbeatInterval | quote }}
         - name: INTERNAL_SCHEME
@@ -780,7 +799,7 @@ spec:
         - name: INTERNAL_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: {{ include "aegis.agent.fullname" . }}-credentials
+              name: {{ include "aegis.resourceName" (list . "-agent-credentials") }}
               key: DB_PASSWORD
         {{- else }}
         {{- fail "agent.db.password is required (or set agent.db.existingPassword.name) when agent.enabled is true: the Agent database password must not be empty" }}
@@ -843,7 +862,7 @@ spec:
   volumes:
     - name: alloy-config
       configMap:
-        name: {{ include "aegis.agent.fullname" . }}-alloy-config
+        name: {{ include "aegis.resourceName" (list . "-agent-alloy-config") }}
     - name: tacacs-logs
       emptyDir: {}
     {{- if .Values.agent.alloy.state.enabled }}

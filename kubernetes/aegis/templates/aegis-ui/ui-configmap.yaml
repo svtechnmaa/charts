@@ -3,7 +3,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "aegis.ui.fullname" . }}-nginx-config
+  name: {{ include "aegis.resourceName" (list . "-ui-nginx-config") }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "aegis.labels" . | nindent 4 }}
@@ -11,14 +11,15 @@ metadata:
 data:
   default.conf: |
     upstream aegis_backend {
-        server {{ include "aegis.core.fullname" . }}-svc:{{ .Values.core.service.port }};
+        server {{ include "aegis.resourceName" (list . "-core-svc") }}:{{ .Values.core.service.port }};
         keepalive 16;
     }
 
     server {
         listen 80;
         server_name _;
-        return 301 https://$host$request_uri;
+        {{- /* $host carries no port: add ui.service.httpsPort unless it is the default 443. */}}
+        return 301 https://$host{{ if ne (int .Values.ui.service.httpsPort) 443 }}:{{ .Values.ui.service.httpsPort }}{{ end }}$request_uri;
     }
 
     server {

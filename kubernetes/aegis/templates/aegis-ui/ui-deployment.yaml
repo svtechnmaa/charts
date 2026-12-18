@@ -41,7 +41,10 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if or (not .Values.ui.tls.existingSecret) .Values.ui.extraInitContainers }}
       initContainers:
+      {{- end }}
+        {{- if not .Values.ui.tls.existingSecret }}
         - name: gen-ssl-cert
           image: {{ .Values.ui.openssl.image }}
           # Must run as the SAME uid as the main `ui` container: openssl writes
@@ -67,6 +70,7 @@ spec:
           volumeMounts:
             - name: ssl-certs
               mountPath: /etc/nginx/ssl
+        {{- end }}
         {{- with .Values.ui.extraInitContainers }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -85,7 +89,7 @@ spec:
               containerPort: 443
           env:
             - name: BACKEND_HOST
-              value: {{ include "aegis.core.fullname" . }}-svc
+              value: {{ include "aegis.resourceName" (list . "-core-svc") }}
             - name: BACKEND_PORT
               value: {{ .Values.core.service.port | quote }}
             # The image bakes in /etc/nginx/templates/default.conf.template for the
@@ -131,9 +135,19 @@ spec:
       volumes:
         - name: nginx-config
           configMap:
-            name: {{ include "aegis.ui.fullname" . }}-nginx-config
+            name: {{ include "aegis.resourceName" (list . "-ui-nginx-config") }}
         - name: ssl-certs
+          {{- with .Values.ui.tls.existingSecret }}
+          secret:
+            secretName: {{ . | quote }}
+            items:
+              - key: tls.crt
+                path: nginx.crt
+              - key: tls.key
+                path: nginx.key
+          {{- else }}
           emptyDir: {}
+          {{- end }}
         {{- with .Values.ui.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

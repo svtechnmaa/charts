@@ -2,9 +2,9 @@
 # Aegis — Distributed (HA) Loki profile (spec 015)
 # =============================================================================
 # Use with the stock values plus your environment overlay:
-#   helm upgrade aegis charts/aegis -f values-ha.yaml -f <env>.yaml
-# Build the loki 19.0.3 dependency first: `helm dependency build charts/aegis` plus the
-# checksum check in documentation/LOKI_HA.md §1.
+#   helm upgrade aegis kubernetes/aegis -f values-ha.yaml -f <env>.yaml
+# The loki 19.0.3 dependency is vendored in charts/ (SHA256 in Chart.yaml). Guide:
+# https://github.com/svtechnmaa/aegis/blob/main/documentation/LOKI_HA.md
 # Requires Kubernetes >=1.25 (acceptance target 1.35.9), >=3 schedulable worker nodes,
 # an RWO StorageClass, an existing S3-compatible bucket and a NetworkPolicy-
 # enforcing CNI. The chart's guards reject edits that weaken the topology,
