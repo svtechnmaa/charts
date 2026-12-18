@@ -1,3 +1,11 @@
+{{- $repoVolumes := list -}}
+{{- if and .Values.global.sharedVolume.enabled .Values.global.sharedPersistenceVolume -}}
+{{- range .Values.global.sharedPersistenceVolume -}}
+{{- if has "preparation" .shareFor -}}
+{{- $repoVolumes = append $repoVolumes . -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -11,13 +19,42 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      {{- if and .Values.volumePermissions.enabled $repoVolumes }}
+      initContainers:
+      - name: prepare-repo-permissions
+        image: {{ include "common.images.image" (dict "imageRoot" .Values.image "global" .Values.global) }}
+        imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+        securityContext:
+          runAsUser: 0
+          runAsGroup: 0
+          allowPrivilegeEscalation: false
+        command:
+        - sh
+        - -ec
+        - |
+            {{- range $repoVolumes }}
+            if [ -f {{ printf "%s/completed" .path | quote }} ]; then
+                echo {{ printf "%s already completed; keep existing ownership" .path | quote }}
+            else
+                chown -R "$VOLUME_OWNER" {{ .path | quote }}
+            fi
+            {{- end }}
+        env:
+        - name: VOLUME_OWNER
+          value: {{ printf "%v:%v" .Values.volumePermissions.userId .Values.volumePermissions.groupId | quote }}
+        volumeMounts:
+          {{- range $repoVolumes }}
+        - name: {{ .volumeName }}
+          mountPath: {{ .path | quote }}
+          {{- end }}
+      {{- end }}
       containers:
       - name: init-repo
         image: {{ include "common.images.image" (dict "imageRoot" .Values.image "global" .Values.global) }}
         imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
         command:        
         - sh
-        - -c
+        - -ec
         - |
             list_repo=$(echo $REPO_LIST | tr "," " ")
             for REPO in $list_repo; do
