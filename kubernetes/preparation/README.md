@@ -20,6 +20,7 @@
     ```
     cd /opt
     git clone https://github.com/svtechnmaa/stacked_charts.git
+    ```
 
 - Edit values.yaml at /opt/charts/kubernetes/preparation
     - You can change value at values.yaml file to apply your case:
@@ -44,3 +45,35 @@
     helm uninstall preparation
     ```
 
+
+## Shared repository volume permissions
+
+The existing `init-repo` Job now prepares each mounted volume whose `shareFor`
+contains `preparation` before copying the repository. The permission init
+container uses the same image as the Job, runs as root, and changes ownership to
+`volumePermissions.userId:volumePermissions.groupId` (default `101:102`, matching
+the non-root Junos image). Numeric IDs also work with older root-based images.
+No permission init container is rendered when shared volumes are disabled or no
+volume is assigned to `preparation`.
+
+```yaml
+volumePermissions:
+  enabled: true
+  userId: 101
+  groupId: 102
+```
+
+Set `enabled: false` only if the storage administrator already grants the image
+user write access. Ownership preparation and repository copy both stop on error,
+so an unsuccessful initialization no longer reports a successful Job. Storage
+that rejects `chown` (for example, root-squashed NFS) needs permissions provisioned
+by the storage administrator instead.
+
+The `completed` check is unchanged: an existing marker skips the copy. This Job
+does not automatically refresh existing source, remove old files, or restart
+consumers. Back up the volume before deliberately removing the marker to recopy;
+`cp -r` can overwrite matching files and retains destination-only files.
+
+Recreate the Job with the updated chart/image to apply these changes; restarting
+an application Pod does not rerun the Job. Existing completed volumes still need
+an explicit source/plugin update if the new image contains required fixes.
