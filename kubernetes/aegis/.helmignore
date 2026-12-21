@@ -1,0 +1,13 @@
+.DS_Store
+.git/
+.gitignore
+.helmignore
+*.orig
+*.bak
+# Local environment values hold credentials. Helm stores every chart file in the
+# package and in each release record, so keep them out (-f still reads them).
+/demo.yaml
+/dev-test.yaml
+/discovery.yaml
+/foods.yaml
+/test.yaml

@@ -1,0 +1,33 @@
+apiVersion: v2
+name: aegis
+description: Aegis — TACACS+ and RADIUS AAA administration platform
+type: application
+# New charts start at 0.1.0; the release job bumps this on merge to main.
+version: 0.2.0
+appVersion: "1.4.0"
+# 1.24: the agent LoadBalancer Service serves TCP (TACACS+) and UDP (RADIUS)
+# together, which needs MixedProtocolLBService (enabled by default since 1.24).
+kubeVersion: ">=1.24.0-0"
+keywords:
+  - tacacs
+  - radius
+  - aaa
+  - network
+  - authentication
+home: https://github.com/svtechnmaa/aegis
+sources:
+  - https://github.com/svtechnmaa/aegis
+maintainers:
+  - name: SVTechNMAA
+# Optional Distributed (HA) Loki, rendered only with lokiHa.enabled=true. Pinned
+# exactly. As with every chart in this repository, the archive is vendored in
+# charts/ (loki-19.0.3.tgz) and Chart.lock is not committed (see .gitignore).
+# Helm needs the archive even when lokiHa.enabled=false. To refresh it, run
+# `helm dependency build kubernetes/aegis` and compare the SHA256 below.
+# Archive SHA256: bf3e8a09821c0f7aae095314fcbf16a20ee101e00523dcf0ddada2ae99821a99
+dependencies:
+  - name: loki
+    alias: lokiHa
+    version: 19.0.3
+    repository: https://grafana-community.github.io/helm-charts
+    condition: lokiHa.enabled

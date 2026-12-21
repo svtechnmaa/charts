@@ -1,0 +1,279 @@
+# =============================================================================
+# Aegis — Distributed (HA) Loki profile (spec 015)
+# =============================================================================
+# Use with the stock values plus your environment overlay:
+#   helm upgrade aegis kubernetes/aegis -f values-ha.yaml -f <env>.yaml
+# The loki 19.0.3 dependency is vendored in charts/ (SHA256 in Chart.yaml). Guide:
+# https://github.com/svtechnmaa/aegis/blob/main/documentation/LOKI_HA.md
+# Requires Kubernetes >=1.25 (acceptance target 1.35.9), >=3 schedulable worker nodes,
+# an RWO StorageClass, an existing S3-compatible bucket and a NetworkPolicy-
+# enforcing CNI. The chart's guards reject edits that weaken the topology,
+# replication, storage or retention contract below.
+#
+# Operator inputs (REQUIRED, no defaults): lokiHa.loki.storage.s3.endpoint,
+# .region, lokiHa.loki.storage.bucketNames.{chunks,ruler,admin}, and either
+# lokiHa.defaults.extraEnvFrom (Secret with AWS_ACCESS_KEY_ID /
+# AWS_SECRET_ACCESS_KEY) or a workload-identity service account.
+# NEVER put credential values in this file.
+# =============================================================================
+
+loki:
+  mode: ha
+  enabled: false        # HA-only clean installation: no standalone store
+
+core:
+  alloy:
+    enabled: true
+
+agent:
+  alloy:
+    state:
+      enabled: true
+
+lokiHa:
+  enabled: true
+  nameOverride: loki-ha
+  deploymentMode: Distributed
+
+  global:
+    # Expands ${AWS_ACCESS_KEY_ID}/${AWS_SECRET_ACCESS_KEY} from the Secret
+    # referenced in defaults.extraEnvFrom; the ConfigMap holds placeholders only.
+    extraArgs:
+      - -config.expand-env=true
+
+  defaults:
+    extraEnvFrom: []
+    # - secretRef:
+    #     name: aegis-loki-s3   # keys AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+
+  serviceAccount:
+    create: true
+    annotations: {}     # workload identity (e.g. eks.amazonaws.com/role-arn) instead of a Secret
+
+  loki:
+    # Unchanged single-tenant transport: Core/Agent send no X-Scope-OrgID.
+    auth_enabled: false
+    commonConfig:
+      replication_factor: 3
+    schemaConfig:
+      configs:
+        # Choose an earlier `from` BEFORE the first HA write if replayed history
+        # predates it; never rewrite an existing period on upgrade.
+        - from: "2024-01-01"
+          store: tsdb
+          object_store: s3
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+    storage:
+      type: s3
+      bucketNames:
+        chunks: ""
+        ruler: ""
+        admin: ""
+      s3:
+        endpoint: ""
+        region: ""
+        accessKeyId: "${AWS_ACCESS_KEY_ID}"
+        secretAccessKey: "${AWS_SECRET_ACCESS_KEY}"
+        s3ForcePathStyle: true
+        insecure: false        # verified TLS; mount a private CA via defaults.extraVolumes if needed
+    # Deep-merged into the generated Loki config (stable across chart versions).
+    structuredConfig:
+      memberlist:
+        bind_port: 7946
+      ingester:
+        lifecycler:
+          heartbeat_period: 5s
+          ring:
+            heartbeat_timeout: 30s
+            replication_factor: 3
+        max_chunk_age: 2h
+        wal:
+          enabled: true
+          dir: /var/loki/wal
+          checkpoint_duration: 5m
+          replay_memory_ceiling: 512MB
+          flush_on_shutdown: true
+          disk_full_threshold: 0.9
+      distributor:
+        ring:
+          heartbeat_timeout: 30s
+      limits_config:
+        reject_old_samples: false
+        unordered_writes: true
+        retention_period: 0s
+        ingestion_rate_mb: 32
+        ingestion_burst_size_mb: 64
+        max_entries_limit_per_query: 10000
+      compactor:
+        working_directory: /var/loki/compactor
+        compaction_interval: 10m
+        retention_enabled: false
+        retention_delete_delay: 2h
+        # Opt-in retention (>=24h): set limits_config.retention_period,
+        # retention_enabled: true and delete_request_store: s3 together.
+      index_gateway:
+        mode: simple
+
+  # --- Serving tiers -------------------------------------------------------
+  ingester:
+    replicas: 3
+    zoneAwareReplication:
+      enabled: false
+    autoscaling:
+      enabled: false
+    terminationGracePeriodSeconds: 300
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
+      minAvailable: null
+    persistence:
+      enabled: true
+      enableStatefulSetAutoDeletePVC: false   # PVCs retained on delete/scale-down
+      claims:                                 # lists replace upstream defaults wholesale
+        - name: data
+          accessModes: [ReadWriteOnce]
+          size: 10Gi
+          storageClass: ""                    # REQUIRED operator RWO StorageClass
+    resources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {cpu: "2", memory: 4Gi}
+
+  distributor:
+    replicas: 3
+    autoscaling:
+      enabled: false
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      maxUnavailable: 1
+      minAvailable: null
+    resources:
+      requests: {cpu: 250m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+
+  querier:
+    replicas: 2
+    autoscaling:
+      enabled: false
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+      maxUnavailable: null   # null deletes any upstream default (one field per PDB)
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {cpu: "2", memory: 2Gi}
+
+  queryFrontend:
+    replicas: 2
+    autoscaling:
+      enabled: false
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+      maxUnavailable: null   # null deletes any upstream default (one field per PDB)
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+
+  queryScheduler:
+    replicas: 2
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+      maxUnavailable: null   # null deletes any upstream default (one field per PDB)
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+
+  indexGateway:
+    replicas: 2
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+      maxUnavailable: null   # null deletes any upstream default (one field per PDB)
+    persistence:
+      enabled: true
+      enableStatefulSetAutoDeletePVC: false
+      size: 10Gi
+      storageClass: ""
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+
+  gateway:
+    enabled: true
+    replicas: 2
+    autoscaling:
+      enabled: false
+    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    podDisruptionBudget:
+      enabled: true
+      minAvailable: 1
+      maxUnavailable: null   # null deletes any upstream default (one field per PDB)
+    service:
+      type: ClusterIP
+    ingress:
+      enabled: false
+    # Spec 015: the access-log-exporter metrics sidecar stays disabled.
+    metrics:
+      enabled: false
+    nginxConfig:
+      # Unchanged Core health client calls GET <LOGDB_URL>/ready. Proxy it to
+      # query-frontend readiness: upstream non-2xx/transport failure is returned
+      # as-is (never a synthetic 200). Does not certify write quorum or S3.
+      # loki 19.0.3 passes httpSnippet (not serverSnippet) through `tpl`, so
+      # the resolved query-frontend URL is defined here as a variable, the
+      # same way the chart's own routes use `set $backend` + the resolver.
+      httpSnippet: |
+        map $host $aegis_ready_backend {
+          default "http://{{ include "loki.fullname" . }}-query-frontend.{{ include "loki.namespace" . }}.svc.{{ .Values.global.clusterDomain }}:{{ .Values.loki.server.http_listen_port }}";
+        }
+      serverSnippet: |
+        location = /ready {
+          proxy_pass $aegis_ready_backend/ready;
+          proxy_intercept_errors off;
+        }
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  # --- Maintenance singleton (not on the serving path) ---------------------
+  compactor:
+    replicas: 1
+    # loki 19.0.3 renders no compactor PDB; the parent chart owns it
+    # (templates/loki/loki-ha-compactor-pdb.yaml, maxUnavailable: 1).
+    persistence:
+      enabled: true
+      enableStatefulSetAutoDeletePVC: false
+      size: 10Gi
+      storageClass: ""
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: "1", memory: 1Gi}
+
+  # --- Disabled -----------------------------------------------------------
+  singleBinary: {replicas: 0}
+  read: {replicas: 0}
+  write: {replicas: 0}
+  backend: {replicas: 0}
+  ruler: {enabled: false, replicas: 0}
+  patternIngester: {replicas: 0}
+  bloomPlanner: {replicas: 0}
+  bloomBuilder: {replicas: 0}
+  bloomGateway: {replicas: 0}
+  chunksCache: {enabled: false}
+  resultsCache: {enabled: false}
+  minio: {enabled: false}
+  lokiCanary: {enabled: false}
+  test: {enabled: false}
+  sidecar:
+    rules:
+      enabled: false
