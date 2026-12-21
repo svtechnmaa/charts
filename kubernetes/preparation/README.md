@@ -56,11 +56,9 @@ application UID/GID assigned to the volume.
 
 The Job disables service-account token mounting and privilege escalation, uses
 `RuntimeDefault` seccomp, and makes its root filesystem read-only. It drops all
-Linux capabilities except `DAC_OVERRIDE`, which is needed to read/copy files with
-restrictive permissions owned by other users. It does not retain `CHOWN` or
-`FOWNER`. Only shared volumes whose `shareFor` contains `preparation` are mounted.
-Without matching shared volumes, a writable `emptyDir` at `/opt` preserves the
-standalone chart behavior; its contents are temporary and not shared with apps.
+Linux capabilities. Copying requires a readable source and a writable destination.
+Only shared volumes whose `shareFor` contains `preparation` are mounted.
+Mount a writable shared volume at each repository destination under `/opt`.
 
 The existing `completed` condition is unchanged. If it matches, the Job skips
 copying and keeps existing owners, groups, modes and data. Otherwise it copies
