@@ -18,13 +18,6 @@ image:
 
 repoList: "SVTECH-Junos-Automation"
 
-# Prepare shared repo volumes for the non-root Junos image (USER app = 101:102).
-# Numeric IDs also work with older images that do not define an app account.
-volumePermissions:
-  enabled: true
-  userId: 101
-  groupId: 102
-
 nodeAffinityPreset:
   ## Node affinity type
   ## Allowed values: soft, hard

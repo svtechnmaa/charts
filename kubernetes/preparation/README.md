@@ -46,38 +46,39 @@
     ```
 
 
-## Shared repository volume permissions
+## Repository initialization and privileges
 
-The existing `init-repo` Job now prepares each mounted volume whose `shareFor`
-contains `preparation` before copying the repository. The permission init
-container uses the same image as the Job, runs as root, and changes ownership to
-`volumePermissions.userId:volumePermissions.groupId` (default `101:102`, matching
-the non-root Junos image). Numeric IDs also work with older root-based images.
-No permission init container is rendered when shared volumes are disabled or no
-volume is assigned to `preparation`.
+The existing `init-repo` Job copies the selected image's repository into the
+mounted shared volume. Only this short-lived container overrides the image user
+and runs as root. The Junos image continues to default to non-root outside this
+Job. There is no permission init container, recursive `chown`, or fixed
+application UID/GID assigned to the volume.
 
-```yaml
-volumePermissions:
-  enabled: true
-  userId: 101
-  groupId: 102
-```
+The Job disables service-account token mounting and privilege escalation, uses
+`RuntimeDefault` seccomp, and makes its root filesystem read-only. It drops all
+Linux capabilities except `DAC_OVERRIDE`, which is needed to read/copy files with
+restrictive permissions owned by other users. It does not retain `CHOWN` or
+`FOWNER`. Only shared volumes whose `shareFor` contains `preparation` are mounted.
+Without matching shared volumes, a writable `emptyDir` at `/opt` preserves the
+standalone chart behavior; its contents are temporary and not shared with apps.
 
-Set `enabled: false` only if the storage administrator already grants the image
-user write access. Ownership preparation and repository copy both stop on error,
-so an unsuccessful initialization no longer reports a successful Job. Storage
-that rejects `chown` (for example, root-squashed NFS) needs permissions provisioned
-by the storage administrator instead.
+The existing `completed` condition is unchanged. If it matches, the Job skips
+copying and keeps existing owners, groups, modes and data. Otherwise it copies
+from `/tmp/<repo>` into `/opt/<repo>` and creates `completed` only after success.
+The shell stops on a copy/directory error, so the Job fails rather than reporting
+successful initialization. No source refresh, cleanup or consumer restart happens
+automatically.
 
-Each volume with an existing `completed` file skips ownership preparation, so
-its existing file owners and modes are preserved. Only volumes without the
-marker receive recursive ownership preparation.
+Back up the shared volume before deliberately removing `completed` and recreating
+the Job with a new image. `cp -r` overwrites matching files and retains
+destination-only files; this is not a synchronization or migration tool. Existing
+files that are skipped by the marker are not modified. The volume's access rules
+must permit the root copy operation; read-only storage or NFS root-squash can
+still prevent writes and must be checked for each deployment.
 
-The copy container keeps its existing `completed` check. This Job
-does not automatically refresh existing source, remove old files, or restart
-consumers. Back up the volume before deliberately removing the marker to recopy;
-`cp -r` can overwrite matching files and retains destination-only files.
-
-Recreate the Job with the updated chart/image to apply these changes; restarting
-an application Pod does not rerun the Job. Existing completed volumes still need
-an explicit source/plugin update if the new image contains required fixes.
+This is an explicit root exception for a repository initialization Job. Kubernetes
+Restricted admission policies may reject it. Trivy can report the root setting
+when scanning Kubernetes/Helm configuration even though the image defaults to
+non-root. The Job does not need Kubernetes API access; no network isolation is
+claimed by disabling its service-account token. Review changes to this Job and
+its image as code that can write the shared repository volume.

@@ -19,40 +19,26 @@ spec:
   template:
     spec:
       restartPolicy: Never
-      {{- if and .Values.volumePermissions.enabled $repoVolumes }}
-      initContainers:
-      - name: prepare-repo-permissions
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: init-repo
         image: {{ include "common.images.image" (dict "imageRoot" .Values.image "global" .Values.global) }}
         imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
         securityContext:
           runAsUser: 0
           runAsGroup: 0
+          runAsNonRoot: false
           allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+            add:
+            - DAC_OVERRIDE
         command:
-        - sh
-        - -ec
-        - |
-            {{- range $repoVolumes }}
-            if [ -f {{ printf "%s/completed" .path | quote }} ]; then
-                echo {{ printf "%s already completed; keep existing ownership" .path | quote }}
-            else
-                chown -R "$VOLUME_OWNER" {{ .path | quote }}
-            fi
-            {{- end }}
-        env:
-        - name: VOLUME_OWNER
-          value: {{ printf "%v:%v" .Values.volumePermissions.userId .Values.volumePermissions.groupId | quote }}
-        volumeMounts:
-          {{- range $repoVolumes }}
-        - name: {{ .volumeName }}
-          mountPath: {{ .path | quote }}
-          {{- end }}
-      {{- end }}
-      containers:
-      - name: init-repo
-        image: {{ include "common.images.image" (dict "imageRoot" .Values.image "global" .Values.global) }}
-        imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
-        command:        
         - sh
         - -ec
         - |
@@ -78,15 +64,15 @@ spec:
           - name: REPO_LIST
             value: {{ .Values.repoList | quote }}
 
-      {{- if and .Values.global.sharedPersistenceVolume .Values.global.sharedVolume.enabled }}
         volumeMounts:
-          {{- range .Values.global.sharedPersistenceVolume }}
-
-          {{- if has "preparation" .shareFor }}
+          {{- if $repoVolumes }}
+          {{- range $repoVolumes }}
           - name: {{ .volumeName }}
-            mountPath: {{ .path }}
+            mountPath: {{ .path | quote }}
           {{- end }}
-
+          {{- else }}
+          - name: repo-workdir
+            mountPath: /opt
           {{- end }}
 
       imagePullSecrets:
@@ -102,15 +88,13 @@ spec:
       {{- end }}  
 
       volumes:
-        {{- range .Values.global.sharedPersistenceVolume }}
-
-        {{- if has "preparation" .shareFor }}
+        {{- if $repoVolumes }}
+        {{- range $repoVolumes }}
         - name: {{ .volumeName }}
           persistentVolumeClaim:
             claimName: {{ .pvcName }}
         {{- end }}
-
+        {{- else }}
+        - name: repo-workdir
+          emptyDir: {}
         {{- end }}
-
-
-      {{- end  }}
