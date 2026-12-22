@@ -88,35 +88,65 @@ On both masters and satellites, `copy_if_not_exist` skips a populated
 `/usr/share/icinga2/plugins/libexec`. Refreshing `init-repo` and restarting
 Icinga alone leaves the old executables in place.
 
-1. Schedule maintenance and pause affected checks and other writers. Confirm
-   the mounts for each master and satellite. Use one writer per shared or
-   replicated volume and repeat for any independent volumes.
-2. On a Docker host, set `IMAGE` to the approved Junos image digest for the
-   target architecture. Record the checksums of the rebuilt binaries.
+### 1. Capture the expected checksums in Kubernetes
+
+Pause affected checks and other writers. Confirm the mounts on every master
+and satellite. Use one writer per shared or replicated volume and repeat for
+each independent volume. Set `IMAGE` to the full Junos image reference pinned
+by digest for the target architecture. Use the same image for `init-repo`.
+Adjust the namespace and pull secret for your site.
+
+Run these Bash commands from a host with `kubectl` access. The temporary Pod
+reads the binaries directly from the image without mounting either volume.
 
 ```bash
-docker run --rm --network none --entrypoint sh "${IMAGE:?set IMAGE}" -ec '
+(
+set -euo pipefail
+pod="junos-checksum-$(date +%s)-$$"
+kubectl -n nmaa run "$pod" --image="${IMAGE:?set IMAGE}" --restart=Never \
+  --overrides='{"spec":{"automountServiceAccountToken":false,"imagePullSecrets":[{"name":"ghcr-pull-secret"}]}}' \
+  --command -- sleep 300
+trap 'kubectl -n nmaa delete pod "$pod" --ignore-not-found --wait=false' EXIT
+kubectl -n nmaa wait --for=condition=Ready "pod/$pod" --timeout=180s
+kubectl -n nmaa exec "$pod" -- sh -ec '
   cd /tmp/SVTECH-Junos-Automation/icinga2-entities/plugins-go
   sha256sum go_check_huawei_nqa/check_huawei_nqa \
             go_check_optic_status/check_optic_status \
             go_combined_plugin/combined_plugin
 ' > junos.sha256
+)
 ```
 
-3. Back up the repository and review local changes before removing `completed`
-   and recreating `init-repo` with that image. Wait for success and replication.
-   Transfer `junos.sha256` securely to the maintenance node. Use the refreshed
-   repository as the source. A Git checkout can contain older binaries.
-4. Below are the default NMAA host paths. For other storage, use the actual
-   mounted directories. Run in Bash as a storage administrator with GNU tools.
-   Stop if any checksum differs, a binary is missing, or a path is a symlink.
-   Review site-specific binaries before replacing them.
+### 2. Refresh the repository
+
+Back up the repository and review local changes. Only when ready to refresh,
+remove `/opt/shared/nmaa/repo_automation/completed` on the storage node.
+Recreate `init-repo` through the site's Helm deployment with the image from
+step 1. Check the new Job before its 120-second cleanup timer expires.
+
+```bash
+kubectl -n nmaa wait --for=condition=complete job/init-repo --timeout=300s
+kubectl -n nmaa logs job/init-repo
+```
+
+Confirm the log reports a successful copy, not `Ignore`. Wait for replication
+and check that `completed` contains `true`. Keep `junos.sha256` on the admin
+host and securely copy it to the maintenance node if different.
+
+### 3. Verify and replace the three live binaries
+
+Run in Bash with GNU tools as a storage administrator from the directory
+containing `junos.sha256`. Adjust the default NMAA paths if necessary.
+Review site-specific binaries before replacing them. The checks below stop
+before replacement if a binary is missing, non-executable, reached through
+a symlink or differs from the expected image in the refreshed repository.
 
 ```bash
 set -euo pipefail
 src=/opt/shared/nmaa/repo_automation/icinga2-entities/plugins-go
 dst=/opt/shared/nmaa/icinga2_plugins/plugins-go
 manifest="$PWD/junos.sha256"
+[[ "$(cat /opt/shared/nmaa/repo_automation/completed)" == true ]]
 files=(go_check_huawei_nqa/check_huawei_nqa
        go_check_optic_status/check_optic_status
        go_combined_plugin/combined_plugin)
@@ -145,22 +175,35 @@ replace_plugins() {
 replace_plugins "$src" "$manifest"
 ```
 
-5. Wait for replication. For **each** master and satellite, set `POD` and
-   compare the following output with `junos.sha256`. Run a known Icinga
-   check for each plugin under the normal service account before resuming.
+### 4. Verify every master and satellite
+
+Wait for replication. On the admin host, set `POD` to each Icinga Pod name
+in turn. A successful comparison produces no diff. Run a known Icinga check
+for each plugin under the normal service account before resuming checks.
 
 ```bash
-kubectl -n nmaa exec "$POD" -c icinga2 -- sh -ec '
+set -euo pipefail
+kubectl -n nmaa exec "${POD:?set POD}" -c icinga2 -- sh -ec '
   cd /usr/share/icinga2/plugins/libexec/plugins-go
   sha256sum go_check_huawei_nqa/check_huawei_nqa \
             go_check_optic_status/check_optic_status \
             go_combined_plugin/combined_plugin
-'
+' | diff - junos.sha256
 ```
 
-**Rollback:** If any replacement or check fails, keep checks paused. Reload
-the variables and function above with the saved `backup` path in a new shell
-if needed. Do not create a new backup over the original. Run
-`replace_plugins "$backup/plugins-go" "$backup/original.sha256"` and repeat
-step 5 against `original.sha256`. Restore the repository backup separately if
-reverting the source refresh. Leave unrelated plugins and site data intact.
+### 5. Roll back if a replacement or check fails
+
+Keep checks paused. Each file is replaced separately, so a failure can leave
+a mix of versions. On the maintenance node, restore all three from the saved
+backup. If the shell exited, reload `dst`, `files` and the `replace_plugins`
+function from step 3 and set `backup` to the recorded directory. Do not rerun
+the backup or forward update.
+
+```bash
+set -euo pipefail
+replace_plugins "$backup/plugins-go" "$backup/original.sha256"
+```
+
+After replication, repeat step 4 using the saved `original.sha256` instead
+of `junos.sha256`. Restore the repository backup separately if reverting
+the source refresh.
