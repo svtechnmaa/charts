@@ -84,3 +84,24 @@ Call once from each resource that ranges over .Values.routers.
       name: {{ include "maxscale.authSecretName" .context | quote }}
       key: {{ include "maxscale.authSecretKey" .context | quote }}
 {{- end -}}
+
+{{/*
+Optional account env pair. Renders nothing when block.username is empty
+(image default applies). Otherwise renders <userEnv> as a literal value and
+<passEnv> from an existing Secret. Args: block, userEnv, passEnv, path, context.
+*/}}
+{{- define "maxscale.optionalAuthEnv" -}}
+{{- $block := .block | default dict -}}
+{{- $username := tpl (toString (get $block "username" | default "")) .context -}}
+{{- if $username -}}
+{{- $secret := tpl (toString (get $block "existingSecret" | default "")) .context | required (printf "%s.existingSecret is required when %s.username is set" .path .path) -}}
+{{- $key := tpl (toString (get $block "existingSecretPasswordKey" | default "")) .context | required (printf "%s.existingSecretPasswordKey is required when %s.username is set" .path .path) -}}
+- name: {{ .userEnv }}
+  value: {{ $username | quote }}
+- name: {{ .passEnv }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret | quote }}
+      key: {{ $key | quote }}
+{{- end -}}
+{{- end -}}

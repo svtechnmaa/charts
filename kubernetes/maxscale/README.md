@@ -34,6 +34,12 @@ Service exposing one port per configured router.
 | `maxscaleConfig.server` | list | 3 internal `dbNN://host:port` entries | Backend server list, **used only** when `global.mariadb-galera.enabled` is `false` (external database mode). Ignored when the bundled `mariadb-galera` subchart is enabled. |
 | `maxscaleConfig.auth.username` | string | `maxscale_monitor` | DB user MaxScale uses to monitor backend health. |
 | `maxscaleConfig.auth.password` | string | `""` | Empty generates a password; set the current DB account password or use an external Secret. |
+| `maxscaleConfig.serviceAuth.username` | string | `""` | Opt-in. Empty keeps the image default account. When set, sets `MAXSCALE_USER` / `MAXSCALE_PASSWORD`, the router service account. |
+| `maxscaleConfig.serviceAuth.existingSecret` | string | `""` | Secret holding the password. Required when `username` is set; supports `tpl`. |
+| `maxscaleConfig.serviceAuth.existingSecretPasswordKey` | string | `""` | Key in that Secret. Required when `username` is set; supports `tpl`. |
+| `maxscaleConfig.adminAuth.username` | string | `""` | Opt-in. Empty keeps the image default account. When set, sets `MAXSCALE_ADMIN_USER` / `MAXSCALE_ADMIN_PASSWORD`, the REST admin API account. |
+| `maxscaleConfig.adminAuth.existingSecret` | string | `""` | Secret holding the password. Required when `username` is set; supports `tpl`. |
+| `maxscaleConfig.adminAuth.existingSecretPasswordKey` | string | `""` | Key in that Secret. Required when `username` is set; supports `tpl`. |
 | `routers` | list | one `rwsplit` entry (see below) | List of MaxScale router services to expose. Each entry becomes a router inside the container and a port on the `mariadb` Service. |
 | `routers[*].id` | string | — | Router identifier. Becomes the `MXS_<id>_*` env var prefix and the Service port name. |
 | `routers[*].type` | string | — | MaxScale router type: `readwritesplit`, `readconnroute`, or `schemarouter`. |
@@ -169,3 +175,32 @@ for external MariaDB backends using the router examples above. Auto-generation
 only creates a Kubernetes credential; it cannot log in to an already provisioned
 DB with a different password. Upgrades reuse a stored managed password rather
 than rotate it when `auth.password` changes.
+
+## Service and admin accounts
+
+MaxScale authenticates router clients with a service account
+(`MAXSCALE_USER` / `MAXSCALE_PASSWORD`) and exposes a REST admin API with its
+own account (`MAXSCALE_ADMIN_USER` / `MAXSCALE_ADMIN_PASSWORD`). By default the
+chart sets none of these, so the image default accounts apply. Existing
+stacks rely on this.
+
+Both are opt-in through `maxscaleConfig.serviceAuth` and
+`maxscaleConfig.adminAuth`. Leave `username` empty to keep the image default.
+When `username` is set, `existingSecret` and `existingSecretPasswordKey` are
+required and the password is read from that Secret only. The chart never
+creates or generates it: the stack that creates the DB user owns the Secret.
+
+Use alphanumeric passwords only. The image writes the value unescaped into JSON
+and a shell argument.
+
+```yaml
+maxscaleConfig:
+  serviceAuth:
+    username: maxscale
+    existingSecret: "{{ .Release.Name }}-database-auth"
+    existingSecretPasswordKey: maxscale-service-password
+  adminAuth:
+    username: maxscale-admin
+    existingSecret: "{{ .Release.Name }}-database-auth"
+    existingSecretPasswordKey: maxscale-admin-password
+```

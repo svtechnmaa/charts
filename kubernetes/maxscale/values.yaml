@@ -29,6 +29,21 @@ maxscaleConfig:
     password: "maxscale@123" # Empty: generate and preserve a 32-character password.
     existingSecret: ""
     existingSecretPasswordKey: MONITOR_PASSWORD
+  # Router service account (MAXSCALE_USER / MAXSCALE_PASSWORD). Opt-in:
+  # empty username keeps the image's built-in account, which existing
+  # stacks rely on. When set, the password is read from an existing
+  # Secret only (the stack that creates the DB user owns it). Alphanumeric
+  # passwords only: the image writes it unescaped into JSON and a shell arg.
+  serviceAuth:
+    username: ""
+    existingSecret: ""
+    existingSecretPasswordKey: ""
+  # MaxScale REST admin API account (MAXSCALE_ADMIN_USER / _PASSWORD). Opt-in,
+  # same rules; empty keeps the image default.
+  adminAuth:
+    username: ""
+    existingSecret: ""
+    existingSecretPasswordKey: ""
   
 # List of MaxScale router services to expose. Each entry becomes a router
 # inside the container (env MXS_<id>_TYPE / _PORT / _ROUTER_OPTIONS) and a
