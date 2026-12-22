@@ -106,6 +106,26 @@ spec:
           env:
             - name: TZ
               value: {{ $timezone | quote }}
+            {{- with .Values.rebalance.satelliteHealth }}
+            - name: REBALANCE_ZONE_DEAD_AFTER
+              value: {{ ternary .zoneDeadAfterSeconds 120 (hasKey . "zoneDeadAfterSeconds") | quote }}
+            - name: REBALANCE_SATELLITE_ABSENT_AFTER
+              value: {{ ternary .absentAfterSeconds 300 (hasKey . "absentAfterSeconds") | quote }}
+            - name: REBALANCE_SATELLITE_JOIN_AFTER
+              value: {{ ternary .joinAfterSeconds 60 (hasKey . "joinAfterSeconds") | quote }}
+            - name: REBALANCE_HEALTH_PORT
+              value: {{ ternary .port 5665 (hasKey . "port") | quote }}
+            - name: REBALANCE_HEALTH_TIMEOUT
+              value: {{ ternary .timeoutSeconds 3 (hasKey . "timeoutSeconds") | quote }}
+            {{- end }}
+            # master_zones.conf lists every master ordinal (MASTER_REPLICAS), so Icinga2 reconnects
+            # to a restarted master by itself; a reload on a master DNS change only keeps the
+            # objects paused for longer. An older icinga2-rebalance ignores this env. Not rendered
+            # when .Values.env sets it (a duplicate env name breaks the patch on helm upgrade).
+            {{- if not (hasKey (.Values.env | default dict) "REBALANCE_RELOAD_ON_MASTER_CHANGE") }}
+            - name: REBALANCE_RELOAD_ON_MASTER_CHANGE
+              value: "false"
+            {{- end }}
             {{- range $key, $value := .Values.env }}
             - name: {{ $key }}
               value: {{ $value | quote }}
