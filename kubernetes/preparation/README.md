@@ -83,43 +83,30 @@ its image as code that can write the shared repository volume.
 
 ## Update Icinga Go plugins on existing sites
 
-NMAA stores the repository and the live Icinga plugins on separate volumes.
-On both masters and satellites, `copy_if_not_exist` skips a populated
-`/usr/share/icinga2/plugins/libexec`. Refreshing `init-repo` and restarting
-Icinga alone leaves the old executables in place.
+Icinga skips populated plugin volumes on restart. Copy the binaries directly
+from the approved Junos image. Leave the repository volume and `completed`
+untouched. No Helm upgrade or `init-repo` run is required for this procedure.
 
-This procedure backs up the full plugin tree, updates individual binaries,
-verifies the update, and provides rollback commands. It leaves
-`go_check_int_status` and unrelated files unchanged.
+Use a dedicated Bash session with GNU tools, `kubectl` and permission to
+preserve file ownership. Start in a new private directory outside all shared
+volumes. Keep it for rollback. Stop on any error.
 
-| Plugin | Update behavior |
-|---|---|
-| `go_check_optic_status/check_optic_status` | Replace, preserve existing owner, group and mode |
-| `go_combined_plugin/combined_plugin` | Replace, preserve existing owner, group and mode |
-| `go_check_huawei_nqa/check_huawei_nqa` | Replace if present, otherwise create and inherit directory/file metadata from Optic |
-| `go_check_int_status` | Leave unchanged |
+### 1. Extract and verify the binaries
 
-### 1. Get the expected checksums from the Junos image
-
-Pause affected checks and writers. Check the mounts on every master and
-satellite. Use one writer per shared or replicated volume. Repeat for each
-independent volume. Use Bash and GNU tools on the maintenance node.
-
-Set `IMAGE` to the full approved image reference for the target architecture.
-Prefer a digest. Use the same image for the temporary Pod and `init-repo`.
-Adjust the namespace and pull secret if needed.
+Set the image for the target architecture (prefer a digest). Adjust the
+namespace and pull secret if needed. The temporary Pod mounts no site volumes.
 
 ```bash
 export NS=nmaa
 export IMAGE='ghcr.io/svtechnmaa/svtech-junos-automation:<replace-with-approved-tag>'
+export DST=/opt/shared/nmaa/icinga2_plugins/plugins-go
 ```
 
-Run from a private working directory on a host with `kubectl` access.
-The temporary Pod reads the image without mounting either site volume.
-
 ```bash
-(
 set -euo pipefail
+umask 077
+mkdir staging
+(
 [[ "$IMAGE" != *'<'* ]] || { echo 'Set IMAGE first' >&2; exit 1; }
 pod="junos-checksum-$(date +%s)-$$"
 kubectl -n "$NS" run "$pod" --image="$IMAGE" --restart=Never \
@@ -127,50 +114,25 @@ kubectl -n "$NS" run "$pod" --image="$IMAGE" --restart=Never \
   --command -- sleep 300
 trap 'kubectl -n "$NS" delete pod "$pod" --ignore-not-found --wait=false' EXIT
 kubectl -n "$NS" wait --for=condition=Ready "pod/$pod" --timeout=180s
-kubectl -n "$NS" exec "$pod" -- sh -ec '
-  cd /tmp/SVTECH-Junos-Automation/icinga2-entities/plugins-go
-  sha256sum go_check_huawei_nqa/check_huawei_nqa \
-            go_check_optic_status/check_optic_status \
-            go_combined_plugin/combined_plugin
-' > junos.sha256
-cat junos.sha256
+src=/tmp/SVTECH-Junos-Automation/icinga2-entities/plugins-go
+files=(go_check_huawei_nqa/check_huawei_nqa
+       go_check_optic_status/check_optic_status
+       go_combined_plugin/combined_plugin)
+kubectl -n "$NS" exec "$pod" -- sh -ec 'cd "$1"; shift; sha256sum "$@"' sh "$src" "${files[@]}" > junos.sha256
+kubectl -n "$NS" exec "$pod" -- tar -C "$src" -cf - "${files[@]}" | tar -C staging -xf -
+(cd staging && sha256sum -c ../junos.sha256)
 )
 ```
 
-Stop on any error. Keep the three hashes and transfer `junos.sha256` securely
-to the maintenance node if different.
+### 2. Back up the live plugins
 
-### 2. Refresh the repository volume
+Confirm `DST` is the live plugin directory. Pause affected checks and writers.
+Use one writer per replicated volume. Repeat for each independent volume.
+Optic and Combined must exist. Huawei may be installed or entirely absent.
+Int and unrelated files stay untouched.
 
-Back up the repository and review local changes. Only when ready to refresh,
-remove the `completed` marker from the repository volume. Recreate `init-repo`
-through the site's Helm deployment. Check the new Job before its cleanup timer expires.
-
-```bash
-kubectl -n "$NS" wait --for=condition=complete job/init-repo --timeout=300s
-kubectl -n "$NS" logs job/init-repo
-```
-
-Confirm the log reports a successful copy rather than `Ignore`. Wait for
-replication. A successful Job alone does not prove the source was refreshed.
-
-### 3. Prepare the maintenance directory
-
-On the maintenance node, use a new private directory outside both volumes
-and all replicated directories. Keep enough space for a full backup.
-Place the trusted `junos.sha256` from step 1 here. Protect the backup and
-records from modification. Their hashes detect accidental changes, not forgery.
-
-Use a dedicated Bash session with GNU tools and permission to preserve
-ownership. Stop on any error. Run steps 3–8 in the same directory and shell.
-Optic and Combined must exist. Huawei must be either a complete installation
-or entirely absent. If only the directory exists, inspect it before proceeding.
-Int is optional and is never updated. If its directory exists, the checks expect `check_int_status` inside it.
-
-Save this helper unchanged. It verifies the complete backup contents and
-ownership/mode before updating or rolling back. Binary replacements use
-same-directory temporary files followed by rename. The complete update is not
-atomic, so retain the original backup for a partial-update rollback.
+<details>
+<summary>Expand and run once to create icinga-plugins.sh in the working directory</summary>
 
 ```bash
 cat > icinga-plugins.sh <<'BASH'
@@ -255,8 +217,7 @@ case "${1:-}" in
     ;;
   update)
     verify_backup
-    src="${REPO:?set REPO}/icinga2-entities/plugins-go"
-    [[ "$(cat "$REPO/completed")" == true ]] || die 'Repository not ready'
+    src="$PWD/staging"
     for f in "${all[@]}"; do binary "$src/$f"; done
     hashes "$src" "${all[@]}" | diff - "$b/junos.sha256"
     for f in "${old[@]}"; do binary "$dst/$f"; done
@@ -302,31 +263,16 @@ esac
 BASH
 ```
 
-### 4. Check the source and back up the plugins
+</details>
 
-These are the standard NMAA host paths. Adjust them only if the site's actual
-mounts differ. A new empty backup directory is created inside the current
-working directory. Record both printed paths for later rollback.
-
-Record Int's checksum, ownership, mode and inode if present.
-Successful comparisons produce no output.
+Save the printed paths. The helper verifies the full backup before each change.
 
 ```bash
-set -euo pipefail
-umask 077
-export REPO=/opt/shared/nmaa/repo_automation
-export DST=/opt/shared/nmaa/icinga2_plugins/plugins-go
 export BACKUP
 BACKUP=$(mktemp -d "$PWD/icinga-go-backup.XXXXXXXX")
 printf 'Working directory: %s\nBackup: %s\n' "$PWD" "$BACKUP"
 test -s junos.sha256
 bash -n icinga-plugins.sh
-(
- cd "$REPO/icinga2-entities/plugins-go"
- sha256sum go_check_huawei_nqa/check_huawei_nqa \
-           go_check_optic_status/check_optic_status \
-           go_combined_plugin/combined_plugin
-) | diff - junos.sha256
 if [[ -d "$DST/go_check_int_status" ]]; then
   (
    cd "$DST"
@@ -334,36 +280,16 @@ if [[ -d "$DST/go_check_int_status" ]]; then
   ) > int-before.sha256
   stat -c '%u:%g %a %i %n' "$DST/go_check_int_status/check_int_status" > int-before.stat
 fi
-```
-
-The backup preserves the complete tree with cp -a. The helper compares its
-file hashes, directory/file layout, symlink targets, owners, groups and modes
-against the original tree before reporting success. It records whether Huawei
-already exists. Never overwrite or recreate this backup during the upgrade.
-
-```bash
 bash icinga-plugins.sh backup
 ```
 
-### 5. Update
+### 3. Update and verify
 
-The helper checks all three source binaries against the saved image manifest
-before the first replacement. Existing binary owners, groups and modes are
-retained. A new Huawei directory and binary inherit their respective metadata
-from the Optic directory and binary.
+Existing binaries retain their owner, group and mode. A new Huawei directory
+and binary inherit these settings from Optic. Replacements are per file.
 
 ```bash
 bash icinga-plugins.sh update
-```
-
-### 6. Verify the update
-
-All three destination hashes must match the approved image. Int must retain its
-checksum, owner, group, mode and inode. Review the printed plugin metadata;
-existing binaries must retain their original metadata, and newly created Huawei
-must match Optic.
-
-```bash
 (
  cd "$DST"
  sha256sum go_check_huawei_nqa/check_huawei_nqa \
@@ -381,40 +307,28 @@ stat -c '%u:%g %a %n' \
 printf 'PASS: update verification\n'
 ```
 
-Wait for replication where applicable. Verify the corresponding plugin paths
-on every master and satellite, and run the affected Icinga checks under the
-normal service account before resuming them. These host checks alone do not
-validate replication or the Icinga runtime. Retain the backup after an upgrade.
-
-For a planned update/rollback test or to revert the upgrade, continue below.
-
-### 7. Roll back only if needed
-
-Keep checks and writers paused. Use the original DST, BACKUP and working
-directory; do not create a new backup. If using a new Bash session, restore
-those saved values and return to the original working directory first.
-
-If you reopen Bash, set `DST` and `BACKUP` to the original absolute paths
-and run `set -euo pipefail` before verifying the rollback. Skip step 4.
-
-The helper verifies the complete backup before writing. It restores the old
-binaries, including Huawei if Huawei existed before the update. It removes a
-new Huawei directory only when this update recorded its creation. Unexpected
-files or a changed Huawei binary cause rollback to stop for inspection. It does
-not recursively delete the directory.
+After replication, set `POD` for each master and satellite. Expect no diff.
+Run the affected Icinga checks as the service account before resuming.
 
 ```bash
-bash icinga-plugins.sh rollback
+kubectl -n "$NS" exec "${POD:?set POD}" -c icinga2 -- sh -ec '
+  cd /usr/share/icinga2/plugins/libexec/plugins-go
+  sha256sum go_check_huawei_nqa/check_huawei_nqa \
+            go_check_optic_status/check_optic_status \
+            go_combined_plugin/combined_plugin
+' | diff - junos.sha256
 ```
 
-### 8. Verify the rollback
+### 4. Roll back only if needed
 
-The following checks compare all file contents, the complete tree layout,
-owners, groups and modes with the backup records. They also verify Huawei's
-original presence/absence and, where applicable, Int's original inode. Restored binaries
-may have different inodes after restoration.
+Keep checks paused. Return to the saved working directory and export the
+original `DST` and `BACKUP` if the shell exited. Do not repeat the backup.
+Rollback restores existing binaries and removes Huawei only if this upgrade
+added it. Stop and inspect any unexpected files or checksum mismatch.
 
 ```bash
+set -euo pipefail
+bash icinga-plugins.sh rollback
 (
  cd "$DST"
  sha256sum -c "$BACKUP/tree.sha256"
@@ -433,6 +347,6 @@ fi
 printf 'PASS: rollback verification\n'
 ```
 
-Wait for replication, verify every affected master and satellite, and recheck
-the original Icinga checks before resuming operations. Source repository data
-is not reverted by this plugin rollback. Keep the backup and records for review.
+After replication, verify each consumer against `$BACKUP/original.sha256`.
+If Huawei was absent, omit it from the checksum command and confirm its
+directory is gone. Run the original checks before resuming.
