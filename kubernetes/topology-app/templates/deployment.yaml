@@ -1,6 +1,7 @@
 {{- $grafana_url := ternary (.Values.config.datasources.internal_grafana.url | trimSuffix "/") (printf "https://%s/grafana" .Values.global.frontendVip) .Values.global.ci -}}
-{{- /* Host and port for wait-for-mariadb, read from the DSN: user:password@tcp(host:port)/dbname */ -}}
-{{- $dbAddress := regexFind "@tcp\\([^)]+\\)" (.Values.topologyAppEnv.DATABASE_URL | default "") | trimPrefix "@tcp(" | trimSuffix ")" -}}
+{{- /* Host and port for wait-for-mariadb, read from the DSN: user:password@tcp(host:port)/dbname. env overrides topologyAppEnv, as in the containers. */ -}}
+{{- $databaseUrl := get (.Values.env | default dict) "DATABASE_URL" | default .Values.topologyAppEnv.DATABASE_URL | default "" -}}
+{{- $dbAddress := regexFind "@tcp\\([^)]+\\)" $databaseUrl | trimPrefix "@tcp(" | trimSuffix ")" -}}
 {{- $dbPort := regexFind ":[0-9]+$" $dbAddress | trimPrefix ":" | default "3306" -}}
 {{- $dbHost := regexReplaceAll ":[0-9]+$" $dbAddress "" | trimAll "[]" -}}
 
