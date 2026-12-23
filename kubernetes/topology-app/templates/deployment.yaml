@@ -1,4 +1,8 @@
 {{- $grafana_url := ternary (.Values.config.datasources.internal_grafana.url | trimSuffix "/") (printf "https://%s/grafana" .Values.global.frontendVip) .Values.global.ci -}}
+{{- /* Host and port for wait-for-mariadb, read from the DSN: user:password@tcp(host:port)/dbname */ -}}
+{{- $dbAddress := regexFind "@tcp\\([^)]+\\)" (.Values.topologyAppEnv.DATABASE_URL | default "") | trimPrefix "@tcp(" | trimSuffix ")" -}}
+{{- $dbPort := regexFind ":[0-9]+$" $dbAddress | trimPrefix ":" | default "3306" -}}
+{{- $dbHost := regexReplaceAll ":[0-9]+$" $dbAddress "" | trimAll "[]" -}}
 
 apiVersion: apps/v1
 kind: Deployment
@@ -50,6 +54,16 @@ spec:
 
       # initContainers
       initContainers:
+        {{- if and .Values.init $dbHost }}
+        - name: wait-for-mariadb
+          image: {{ include "common.images.image" ( dict "imageRoot" .Values.init.image "global" .Values.global ) }}
+          imagePullPolicy: {{ .Values.init.image.pullPolicy | quote }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until nc -zvw5 {{ $dbHost }} {{ $dbPort }}; do echo "Waiting for MariaDB..."; sleep 2; done
+        {{- end }}
         - name: init-seed
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
@@ -61,8 +75,8 @@ spec:
             - |
               # copy default icons to /data/
               cp -n /tmp/icons/* /data/
-              # init database with seed files
-              ../server -migrate -seed /opt/seed-groups.yaml -seed /opt/seed-users.yaml -seed /opt/seed-resource-types.yaml -seed /opt/seed-permissions.yaml -seed /opt/seed-dashboards.yaml -seed /opt/seed-menu-items.yaml -seed /opt/seed-datasources.yaml -seed /opt/seed-states.yaml -seed /opt/seed-templates.yaml -seed /opt/seed-icons.yaml
+              # init database with seed files; exit on failure so Kubernetes retries
+              ../server -migrate -seed /opt/seed-groups.yaml -seed /opt/seed-users.yaml -seed /opt/seed-resource-types.yaml -seed /opt/seed-permissions.yaml -seed /opt/seed-dashboards.yaml -seed /opt/seed-menu-items.yaml -seed /opt/seed-datasources.yaml -seed /opt/seed-states.yaml -seed /opt/seed-templates.yaml -seed /opt/seed-icons.yaml || exit 1
               # wait for grafana to be ready
               until $(curl --output /dev/null -k --silent --head --fail {{ $grafana_url }}/api/health); do
                   printf '.'
