@@ -39,7 +39,8 @@ maxscaleConfig:
     existingSecret: ""
     existingSecretPasswordKey: ""
   # MaxScale REST admin API account (MAXSCALE_ADMIN_USER / _PASSWORD). Opt-in,
-  # same rules; empty keeps the image default.
+  # same rules; empty keeps the image default. The username "admin" is not
+  # allowed.
   adminAuth:
     username: ""
     existingSecret: ""

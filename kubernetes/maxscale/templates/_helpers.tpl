@@ -88,12 +88,16 @@ Call once from each resource that ranges over .Values.routers.
 {{/*
 Optional account env pair. Renders nothing when block.username is empty
 (image default applies). Otherwise renders <userEnv> as a literal value and
-<passEnv> from an existing Secret. Args: block, userEnv, passEnv, path, context.
+<passEnv> from an existing Secret. Args: block, userEnv, passEnv, path, context,
+and optional reserved (a username that fails the render).
 */}}
 {{- define "maxscale.optionalAuthEnv" -}}
 {{- $block := .block | default dict -}}
 {{- $username := tpl (toString (get $block "username" | default "")) .context -}}
 {{- if $username -}}
+{{- if and .reserved (eq $username .reserved) -}}
+{{- fail (printf "%s.username must not be %q: the image creates this account and then removes the built-in %q account, so MaxScale would not start; choose another name" .path .reserved .reserved) -}}
+{{- end -}}
 {{- $secret := tpl (toString (get $block "existingSecret" | default "")) .context | required (printf "%s.existingSecret is required when %s.username is set" .path .path) -}}
 {{- $key := tpl (toString (get $block "existingSecretPasswordKey" | default "")) .context | required (printf "%s.existingSecretPasswordKey is required when %s.username is set" .path .path) -}}
 - name: {{ .userEnv }}

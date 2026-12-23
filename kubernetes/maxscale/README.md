@@ -37,7 +37,7 @@ Service exposing one port per configured router.
 | `maxscaleConfig.serviceAuth.username` | string | `""` | Opt-in. Empty keeps the image default account. When set, sets `MAXSCALE_USER` / `MAXSCALE_PASSWORD`, the router service account. |
 | `maxscaleConfig.serviceAuth.existingSecret` | string | `""` | Secret holding the password. Required when `username` is set; supports `tpl`. |
 | `maxscaleConfig.serviceAuth.existingSecretPasswordKey` | string | `""` | Key in that Secret. Required when `username` is set; supports `tpl`. |
-| `maxscaleConfig.adminAuth.username` | string | `""` | Opt-in. Empty keeps the image default account. When set, sets `MAXSCALE_ADMIN_USER` / `MAXSCALE_ADMIN_PASSWORD`, the REST admin API account. |
+| `maxscaleConfig.adminAuth.username` | string | `""` | Opt-in. Empty keeps the image default account. When set, sets `MAXSCALE_ADMIN_USER` / `MAXSCALE_ADMIN_PASSWORD`, the REST admin API account. Must not be `admin`. |
 | `maxscaleConfig.adminAuth.existingSecret` | string | `""` | Secret holding the password. Required when `username` is set; supports `tpl`. |
 | `maxscaleConfig.adminAuth.existingSecretPasswordKey` | string | `""` | Key in that Secret. Required when `username` is set; supports `tpl`. |
 | `routers` | list | one `rwsplit` entry (see below) | List of MaxScale router services to expose. Each entry becomes a router inside the container and a port on the `mariadb` Service. |
@@ -191,7 +191,17 @@ required and the password is read from that Secret only. The chart never
 creates or generates it: the stack that creates the DB user owns the Secret.
 
 Use alphanumeric passwords only. The image writes the value unescaped into JSON
-and a shell argument.
+and a shell argument. The Secret value must not be empty: the image then silently
+uses its built-in default password, and the chart cannot detect this at render
+time.
+
+`adminAuth.username` must not be `admin`: the image creates that account and then
+removes the built-in `admin` account, so MaxScale would not start.
+
+When a database user or privilege check fails, image `v1.0.10` prints suggested
+`GRANT` statements that contain the service and monitor passwords in plain text
+in the pod log. Restrict access to pod logs, and rotate the passwords if this
+happened.
 
 ```yaml
 maxscaleConfig:

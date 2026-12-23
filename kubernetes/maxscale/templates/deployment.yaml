@@ -84,7 +84,7 @@ spec:
             {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.serviceAuth | default dict) "userEnv" "MAXSCALE_USER" "passEnv" "MAXSCALE_PASSWORD" "path" "maxscaleConfig.serviceAuth" "context" .) }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.adminAuth | default dict) "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "path" "maxscaleConfig.adminAuth" "context" .) }}
+            {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.adminAuth | default dict) "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "path" "maxscaleConfig.adminAuth" "reserved" "admin" "context" .) }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- include "maxscale.assertUniqueRouters" . }}
