@@ -81,10 +81,10 @@ spec:
             - name: MONITOR_USER
               value: {{ tpl .Values.maxscaleConfig.auth.username . | required "maxscaleConfig.auth.username is required" | quote }}
             {{- include "maxscale.passwordEnv" (dict "env" "MONITOR_PASSWORD" "context" .) | nindent 12 }}
-            {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.serviceAuth | default dict) "userEnv" "MAXSCALE_USER" "passEnv" "MAXSCALE_PASSWORD" "path" "maxscaleConfig.serviceAuth" "context" .) }}
+            {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.maxscaleUserAuth | default dict) "userEnv" "MAXSCALE_USER" "passEnv" "MAXSCALE_PASSWORD" "path" "maxscaleConfig.maxscaleUserAuth" "builtin" "maxscale" "context" .) }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.adminAuth | default dict) "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "path" "maxscaleConfig.adminAuth" "reserved" "admin" "context" .) }}
+            {{- with include "maxscale.optionalAuthEnv" (dict "block" (.Values.maxscaleConfig.restApiAuth | default dict) "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "path" "maxscaleConfig.restApiAuth" "builtin" "juniper" "reserved" "admin" "context" .) }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- include "maxscale.assertUniqueRouters" . }}

@@ -86,20 +86,32 @@ Call once from each resource that ranges over .Values.routers.
 {{- end -}}
 
 {{/*
-Optional account env pair. Renders nothing when block.username is empty
-(image default applies). Otherwise renders <userEnv> as a literal value and
-<passEnv> from an existing Secret. Args: block, userEnv, passEnv, path, context,
-and optional reserved (a username that fails the render).
+Optional account env pair. existingSecret is the switch. When empty, render
+nothing (the image's built-in account applies) and fail if username is neither
+empty nor the builtin name. When set, render <userEnv> as a literal value and
+<passEnv> from that Secret. A non-empty username or existingSecret that tpl
+resolves to empty fails. Args: block, userEnv, passEnv, path, builtin, context,
+and optional reserved (a username that always fails the render).
 */}}
 {{- define "maxscale.optionalAuthEnv" -}}
 {{- $block := .block | default dict -}}
-{{- $username := tpl (toString (get $block "username" | default "")) .context -}}
-{{- if $username -}}
+{{- $rawUsername := toString (get $block "username" | default "") -}}
+{{- $rawSecret := toString (get $block "existingSecret" | default "") -}}
+{{- $username := tpl $rawUsername .context | replace "<no value>" "" -}}
+{{- $secret := tpl $rawSecret .context | replace "<no value>" "" -}}
+{{- $key := tpl (toString (get $block "existingSecretPasswordKey" | default "")) .context | replace "<no value>" "" -}}
+{{- if and $rawSecret (not $secret) -}}
+{{- fail (printf "%s.existingSecret is set but resolves to empty" .path) -}}
+{{- end -}}
+{{- if and $rawUsername (not $username) -}}
+{{- fail (printf "%s.username is set but resolves to empty" .path) -}}
+{{- end -}}
 {{- if and .reserved (eq $username .reserved) -}}
 {{- fail (printf "%s.username must not be %q: the image creates this account and then removes the built-in %q account, so MaxScale would not start; choose another name" .path .reserved .reserved) -}}
 {{- end -}}
-{{- $secret := tpl (toString (get $block "existingSecret" | default "")) .context | required (printf "%s.existingSecret is required when %s.username is set" .path .path) -}}
-{{- $key := tpl (toString (get $block "existingSecretPasswordKey" | default "")) .context | required (printf "%s.existingSecretPasswordKey is required when %s.username is set" .path .path) -}}
+{{- if $secret -}}
+{{- $_ := required (printf "%s.username is required when %s.existingSecret is set" .path .path) $username -}}
+{{- $_ := required (printf "%s.existingSecretPasswordKey is required when %s.existingSecret is set" .path .path) $key -}}
 - name: {{ .userEnv }}
   value: {{ $username | quote }}
 - name: {{ .passEnv }}
@@ -107,5 +119,7 @@ and optional reserved (a username that fails the render).
     secretKeyRef:
       name: {{ $secret | quote }}
       key: {{ $key | quote }}
+{{- else if and $username (ne $username .builtin) -}}
+{{- fail (printf "%s.existingSecret is required when username is changed from %q; without it the image ignores the new name" .path .builtin) -}}
 {{- end -}}
 {{- end -}}
