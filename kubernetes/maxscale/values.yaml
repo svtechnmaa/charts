@@ -36,15 +36,21 @@ maxscaleConfig:
   # MaxScale can authenticate clients before routing their connections.
   maxscaleUserAuth:
     username: maxscale
-    existingSecret: "" # Empty: use the image's built-in password.
-    existingSecretPasswordKey: ""
+    # Empty: use the image's built-in password; never generated. Ignored if
+    # existingSecret is set.
+    password: ""
+    existingSecret: ""
+    existingSecretPasswordKey: MAXSCALE_PASSWORD
   # MaxScale REST API administrator (port 8989), not a database account:
   # creates monitors, services, listeners and servers, and manages runtime
   # configuration.
   restApiAuth:
     username: juniper # Must not be "admin".
-    existingSecret: "" # Empty: use the image's built-in password.
-    existingSecretPasswordKey: ""
+    # Empty: use the image's built-in password; never generated. Ignored if
+    # existingSecret is set.
+    password: ""
+    existingSecret: ""
+    existingSecretPasswordKey: MAXSCALE_ADMIN_PASSWORD
   
 # List of MaxScale router services to expose. Each entry becomes a router
 # inside the container (env MXS_<id>_TYPE / _PORT / _ROUTER_OPTIONS) and a
