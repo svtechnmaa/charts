@@ -24,11 +24,33 @@ maxscaleConfig:
     - db01://10.98.3.11:3306
     - db02://10.98.3.12:3306
     - db03://10.98.3.13:3306
+  # Monitor account: polls backend nodes for health, replication and Galera
+  # state, and performs failover, switchover and rejoin on primary/replica
+  # clusters.
   auth:
     username: maxscale_monitor
     password: "maxscale@123" # Empty: generate and preserve a 32-character password.
     existingSecret: ""
     existingSecretPasswordKey: MONITOR_PASSWORD
+  # Service account: reads user accounts and grants from the mysql schema so
+  # MaxScale can authenticate clients before routing their connections.
+  maxscaleUserAuth:
+    username: maxscale
+    # Empty: use the image's built-in password; never generated. Ignored if
+    # existingSecret is set.
+    password: ""
+    existingSecret: ""
+    existingSecretPasswordKey: MAXSCALE_PASSWORD
+  # MaxScale REST API administrator (port 8989), not a database account:
+  # creates monitors, services, listeners and servers, and manages runtime
+  # configuration.
+  restApiAuth:
+    username: juniper # Must not be "admin".
+    # Empty: use the image's built-in password; never generated. Ignored if
+    # existingSecret is set.
+    password: ""
+    existingSecret: ""
+    existingSecretPasswordKey: MAXSCALE_ADMIN_PASSWORD
   
 # List of MaxScale router services to expose. Each entry becomes a router
 # inside the container (env MXS_<id>_TYPE / _PORT / _ROUTER_OPTIONS) and a

@@ -34,6 +34,14 @@ Service exposing one port per configured router.
 | `maxscaleConfig.server` | list | 3 internal `dbNN://host:port` entries | Backend server list, **used only** when `global.mariadb-galera.enabled` is `false` (external database mode). Ignored when the bundled `mariadb-galera` subchart is enabled. |
 | `maxscaleConfig.auth.username` | string | `maxscale_monitor` | DB user MaxScale uses to monitor backend health. |
 | `maxscaleConfig.auth.password` | string | `""` | Empty generates a password; set the current DB account password or use an external Secret. |
+| `maxscaleConfig.maxscaleUserAuth.username` | string | `maxscale` | Service account (`MAXSCALE_USER`). Another name requires `password` or `existingSecret`. Supports `tpl`. |
+| `maxscaleConfig.maxscaleUserAuth.password` | string | `""` | The chart stores it in the Secret `<fullname>-user-auth`. Never generated. Ignored if `existingSecret` is set. Must be a string. Supports `tpl`. |
+| `maxscaleConfig.maxscaleUserAuth.existingSecret` | string | `""` | Secret you manage. Takes precedence over `password`. Supports `tpl`. |
+| `maxscaleConfig.maxscaleUserAuth.existingSecretPasswordKey` | string | `MAXSCALE_PASSWORD` | Password key in the existing or chart-created Secret. Required with `password` or `existingSecret`. Supports `tpl`. |
+| `maxscaleConfig.restApiAuth.username` | string | `juniper` | REST API administrator (`MAXSCALE_ADMIN_USER`), not a database account. Another name requires `password` or `existingSecret`. Must not be `admin`. Supports `tpl`. |
+| `maxscaleConfig.restApiAuth.password` | string | `""` | The chart stores it in the Secret `<fullname>-rest-api-auth`. Never generated. Ignored if `existingSecret` is set. Must be a string. Supports `tpl`. |
+| `maxscaleConfig.restApiAuth.existingSecret` | string | `""` | Secret you manage. Takes precedence over `password`. Supports `tpl`. |
+| `maxscaleConfig.restApiAuth.existingSecretPasswordKey` | string | `MAXSCALE_ADMIN_PASSWORD` | Password key in the existing or chart-created Secret. Required with `password` or `existingSecret`. Supports `tpl`. |
 | `routers` | list | one `rwsplit` entry (see below) | List of MaxScale router services to expose. Each entry becomes a router inside the container and a port on the `mariadb` Service. |
 | `routers[*].id` | string | — | Router identifier. Becomes the `MXS_<id>_*` env var prefix and the Service port name. |
 | `routers[*].type` | string | — | MaxScale router type: `readwritesplit`, `readconnroute`, or `schemarouter`. |
@@ -169,3 +177,78 @@ for external MariaDB backends using the router examples above. Auto-generation
 only creates a Kubernetes credential; it cannot log in to an already provisioned
 DB with a different password. Upgrades reuse a stored managed password rather
 than rotate it when `auth.password` changes.
+
+## Service and admin accounts
+
+Besides the monitor account, MaxScale uses two more accounts:
+
+- `maxscaleConfig.maxscaleUserAuth`: the service account, a database user.
+  MaxScale reads user accounts and grants from the `mysql` schema with it, so it
+  can authenticate clients before routing their connections. Sets
+  `MAXSCALE_USER` / `MAXSCALE_PASSWORD`. Built-in name: `maxscale`.
+- `maxscaleConfig.restApiAuth`: the administrator of the MaxScale REST API
+  (port 8989). It is **not a database account**, so do not create a DB user for
+  it. It creates monitors, services, listeners and servers, and manages runtime
+  configuration. Sets `MAXSCALE_ADMIN_USER` / `MAXSCALE_ADMIN_PASSWORD`.
+  Built-in name: `juniper`.
+
+`password` or `existingSecret` turns each block on, not `username`:
+
+| `existingSecret` | `password` | `username` | Result |
+| --- | --- | --- | --- |
+| empty | empty | built-in name or empty | The chart sets nothing and the image's built-in account applies. Existing stacks rely on this. |
+| empty | empty | any other name | Rendering fails, because the image ignores the new name without a password. |
+| empty | set | any allowed name | The chart creates the Secret `<fullname>-user-auth` or `<fullname>-rest-api-auth` and reads the password from it. |
+| set | ignored | any allowed name | The password is read from your Secret. The chart creates no Secret for this block. |
+
+In the last two cases, `username` and `existingSecretPasswordKey` are required.
+The key has a default: `MAXSCALE_PASSWORD` or `MAXSCALE_ADMIN_PASSWORD`. A long
+`<fullname>` is truncated so that the Secret name stays within 63 characters.
+
+Rendering also fails when a non-empty `username`, `existingSecret` or `password`
+resolves to empty through `tpl`, for example because of a mistyped value name.
+`password` must be a string: quote a numeric password in the values file, or use
+`--set-string`.
+
+A `password` value is stored in the Helm release history, so use
+`existingSecret` outside labs. Unlike `auth.password`, an empty `password` here
+never generates one.
+
+For `maxscaleUserAuth` with the `maxscale` user, `password` or the Secret must
+hold the password that the `maxscale` DB user already has: setting it here does
+not change the password in the database. For another DB user, create the user
+with the same password; the chart does not create database users.
+
+Use alphanumeric passwords only. The image writes the value unescaped into JSON
+and a shell argument. The Secret value must not be empty: the image then silently
+uses its built-in default password, and the chart cannot detect this at render
+time.
+
+`restApiAuth.username` must not be `admin`: the image creates that account and
+then removes the built-in `admin` account, so MaxScale would not start.
+
+When a database user or privilege check fails, image `v1.0.10` prints suggested
+`GRANT` statements that contain the service and monitor passwords in plain text
+in the pod log. Restrict access to pod logs, and rotate the passwords if this
+happened.
+
+To rotate a password, first change the database user. Then:
+
+- With `password`: run `helm upgrade` with the new value.
+- With `existingSecret`: update the Secret.
+
+Then restart the MaxScale Deployment with `kubectl rollout restart`, because
+running pods keep the old value. `restApiAuth` is not a database account, so
+there is no database user to change.
+
+```yaml
+maxscaleConfig:
+  maxscaleUserAuth:
+    username: maxscale
+    existingSecret: "{{ .Release.Name }}-database-auth"
+    existingSecretPasswordKey: maxscale-service-password
+  restApiAuth:
+    username: maxscale-admin
+    existingSecret: "{{ .Release.Name }}-database-auth"
+    existingSecretPasswordKey: maxscale-admin-password
+```
