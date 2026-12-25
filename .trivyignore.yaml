@@ -1,0 +1,24 @@
+misconfigurations:
+  # Preserve the existing NET_RAW exception. network-exporter needs raw sockets
+  # for ICMP/MTR. This also covers netforge-be celery/conductor workers.
+  # Path-scoped and inline ignores previously failed for Helm-rendered resources.
+  # Approved charts: kubernetes/network-exporter and netforge-be.
+  # Keep both rule ID forms for compatibility with existing runners.
+  - id: AVD-KSV-0119
+    statement: NET_RAW is required for the approved network probe workloads.
+  - id: KSV-0119
+    statement: NET_RAW is required for the approved network probe workloads.
+
+  # Logstash uses => syntax, which this check mistakes for a literal password.
+  # ES_PASSWORD is populated from the es-basic-auth Kubernetes Secret.
+  # Paths are relative to the scan root, without the .trivy-scope prefix.
+  - id: KSV-0109
+    paths:
+      - kubernetes/logstash/templates/cisco-cm.yml
+      - kubernetes/logstash/templates/physical-cm.yml
+    statement: These pipelines reference ES_PASSWORD from a Kubernetes Secret.
+  - id: AVD-KSV-0109
+    paths:
+      - kubernetes/logstash/templates/cisco-cm.yml
+      - kubernetes/logstash/templates/physical-cm.yml
+    statement: These pipelines reference ES_PASSWORD from a Kubernetes Secret.
