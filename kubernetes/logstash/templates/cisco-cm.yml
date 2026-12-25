@@ -1,0 +1,149 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cisco
+data:
+  cisco.conf: |
+    input {
+      tcp {
+        port => 5516
+        ecs_compatibility => "v8"
+        tags => ["cisco_log"]
+      }
+
+      udp {
+        port => 5516
+        ecs_compatibility => "v8"
+        tags => ["cisco_log"]
+      }
+    }
+
+    filter {
+      if "cisco_log" in [tags] {
+
+        # Preserve original message
+        mutate {
+          copy => {
+            "message" => "[event][original]"
+          }
+        }
+
+        # Extract syslog priority
+        grok {
+          ecs_compatibility => "v8"
+          match => {
+            "message" => "^<%{NONNEGINT:[log][syslog][priority]:int}>"
+          }
+          tag_on_failure => []
+        }
+
+        # Extract timestamp and hostname
+        # RFC3164, ISO8601, and Nexus (ICT)
+        grok {
+          ecs_compatibility => "v8"
+          match => {
+            "message" => [
+              "^<\d+>:\s*%{DATA:[@metadata][log_timestamp]}\s+ICT:\s+%",
+              "^(?:<\d+>)?\s*%{TIMESTAMP_ISO8601:[@metadata][log_timestamp]}\s+(?<hostname>[A-Za-z0-9_.-]+)(?:\s|:)",
+              "^(?:<\d+>)?\s*\*?%{SYSLOGTIMESTAMP:[@metadata][log_timestamp]}\s+(?<hostname>[A-Za-z0-9_.-]+)(?:\s|:)",
+              "^(?:<\d+>)?\s*%{TIMESTAMP_ISO8601:[@metadata][log_timestamp]}",
+              "^(?:<\d+>)?\s*\*?%{SYSLOGTIMESTAMP:[@metadata][log_timestamp]}"
+            ]
+          }
+          tag_on_failure => []
+        }
+
+        # Parse timestamp
+        if [@metadata][log_timestamp] {
+          date {
+            match => [
+              "[@metadata][log_timestamp]",
+              "yyyy MMM dd HH:mm:ss.SSS",
+              "ISO8601",
+              "MMM  d HH:mm:ss",
+              "MMM dd HH:mm:ss"
+            ]
+            locale => "en"
+            timezone => "Asia/Ho_Chi_Minh"
+            target => "@timestamp"
+            tag_on_failure => ["_dateparsefailure"]
+          }
+        }
+
+        # Parse Cisco syslog message
+        # %FACILITY-SEVERITY-EVENT: Message
+        grok {
+          ecs_compatibility => "v8"
+          match => {
+            "message" => "(?:^|\s)%(?<facilityname>[A-Za-z0-9_]+)-(?<severity_code>[0-7])-(?<eventname>[A-Za-z0-9_]+):\s*(?<parsed_message>.*)$"
+          }
+          tag_on_failure => ["_grokparsefailure_cisco"]
+        }
+
+        # Normalize severity
+        if [severity_code] {
+          translate {
+            source => "severity_code"
+            target => "severityname"
+            dictionary => {
+              "0" => "EMERGENCY"
+              "1" => "ALERT"
+              "2" => "CRITICAL"
+              "3" => "ERROR"
+              "4" => "WARNING"
+              "5" => "NOTICE"
+              "6" => "INFO"
+              "7" => "DEBUG"
+            }
+          }
+
+          mutate {
+            convert => {
+              "severity_code" => "integer"
+            }
+          }
+        }
+
+        # Normalize message
+        if [parsed_message] {
+          mutate {
+            replace => {
+              "message" => "%{parsed_message}"
+            }
+            remove_field => ["parsed_message"]
+          }
+        }
+      }
+    }
+
+    output {
+      if "cisco_log" in [tags] {
+        if "_grokparsefailure_cisco" in [tags] or "_dateparsefailure" in [tags] {
+          file { path => "/var/log/logstash/cisco_failed_log-%{+YYYY-MM}" }
+        } else {
+          elasticsearch {
+            hosts => [
+              "https://svtech-es-master:9200",
+              "https://svtech-es-data:9200"
+            ]
+            ecs_compatibility           => "v8"
+            data_stream                 => true
+            data_stream_type            => "logs"
+            data_stream_dataset         => "cisco"
+            data_stream_namespace       => "default"
+
+            user                         => "${ES_USER}"
+            password                     => "${ES_PASSWORD}"
+            ssl                          => true
+            ssl_certificate_verification => false
+          }
+        }
+      }
+
+      # Debug (enable when needed)
+      # if "cisco_log" in [tags] and
+      # "_grokparsefailure_cisco" in [tags] {
+      # stdout {
+      #   codec => rubydebug
+      # }
+    }
