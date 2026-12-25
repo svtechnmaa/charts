@@ -80,6 +80,8 @@ spec:
           value: "syncthing-headless"
         - name: LIST_FOLDER
           value: {{ .Values.env.LIST_FOLDER }}
+        - name: FOLDERS_MAXCONFLICTS
+          value: {{ .Values.env.FOLDERS_MAXCONFLICTS | quote }}
         ports:
         - containerPort: 8384
           name: http

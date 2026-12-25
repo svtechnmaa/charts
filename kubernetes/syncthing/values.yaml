@@ -30,6 +30,10 @@ uiPassword: juniper@123
 
 env:
   LIST_FOLDER: "syncthing_config, repo_automation, csv_output, gitlist, icinga2_plugins, icinga2_conf, icinga2_zones, rundeck_backup, rundeck_jsnapy, rundeck_projects, rundeck_var, icingaweb_conf, snmp-manager-conf, rundeck-server-config, icinga2_scripts, rundeck-etc-config"
+  ## Max conflict copies (*.sync-conflict-*) kept per file: -1 = unlimited, 0 = none (the losing
+  ## version is discarded). Only the default for folders created afterwards: folders that already
+  ## exist keep their own maxConflicts (change it in the Syncthing UI / REST API on every node).
+  FOLDERS_MAXCONFLICTS: "0"
 
 clusterDomain: cluster.local
 commonAnnotations: {}
