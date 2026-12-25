@@ -86,7 +86,7 @@ Call once from each resource that ranges over .Values.routers.
 {{- end -}}
 
 {{/*
-Resolve an optional account block (maxscaleUserAuth or restApiAuth) for both the
+Resolve an optional account block (maxscaleUserAuth or maxscaleAdminAuth) for both the
 Deployment and its Secret. Args: name (the block), context. Returns JSON: empty
 when the image's built-in account applies, otherwise userEnv, passEnv, username,
 secretName, key, and password (only when the chart must create the Secret).
@@ -95,8 +95,14 @@ existingSecret wins over password.
 {{- define "maxscale.optionalAccount" -}}
 {{- $spec := index (dict
   "maxscaleUserAuth" (dict "builtin" "maxscale" "suffix" "user-auth" "userEnv" "MAXSCALE_USER" "passEnv" "MAXSCALE_PASSWORD")
-  "restApiAuth" (dict "builtin" "juniper" "suffix" "rest-api-auth" "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "reserved" "admin")
+  "maxscaleAdminAuth" (dict "builtin" "juniper" "suffix" "admin-auth" "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "reserved" "admin")
 ) .name -}}
+{{- /* Fail only when the old block was configured: --reuse-values carries its 1.10.x defaults. */ -}}
+{{- with get .context.Values.maxscaleConfig "restApiAuth" -}}
+{{- if or .password .existingSecret (ne (toString (.username | default "juniper")) "juniper") -}}
+{{- fail "maxscaleConfig.restApiAuth was renamed to maxscaleConfig.maxscaleAdminAuth; rename the block in your values" -}}
+{{- end -}}
+{{- end -}}
 {{- $path := printf "maxscaleConfig.%s" .name -}}
 {{- $block := index .context.Values.maxscaleConfig .name | default dict -}}
 {{- $rawPassword := get $block "password" -}}
