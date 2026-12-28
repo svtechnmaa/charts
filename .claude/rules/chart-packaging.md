@@ -1,0 +1,11 @@
+---
+paths:
+  - "kubernetes/*/Chart.yaml"
+  - "kubernetes/*/charts/**"
+  - "kubernetes/common/**"
+  - "artifacthub/**"
+  - ".github/workflows/**"
+---
+- Never edit the `version:` of a released chart, or anything in `artifacthub/`: `docs/spec/chart-release.md`.
+- A dependency or `kubernetes/common/`: `docs/architecture/common-chart.md`. Do not run `helm dependency update` as a side effect.
+- A new or retired chart, or a workflow: `docs/architecture/cross-repo-delivery.md`.
