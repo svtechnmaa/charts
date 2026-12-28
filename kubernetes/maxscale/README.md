@@ -227,11 +227,6 @@ time.
 `maxscaleAdminAuth.username` must not be `admin`: the image creates that account and
 then removes the built-in `admin` account, so MaxScale would not start.
 
-Charts 1.10.0 and 1.10.1 called this block `restApiAuth`. Rendering now fails if
-an account is still configured under that name, so that it is not silently
-ignored. The Secret that the chart creates was also renamed, from
-`<fullname>-rest-api-auth` to `<fullname>-admin-auth`.
-
 When a database user or privilege check fails, images up to `v1.0.10` print suggested
 `GRANT` statements that contain the service and monitor passwords in plain text
 in the pod log. Restrict access to pod logs, and rotate the passwords if this

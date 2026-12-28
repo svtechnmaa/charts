@@ -97,12 +97,6 @@ existingSecret wins over password.
   "maxscaleUserAuth" (dict "builtin" "maxscale" "suffix" "user-auth" "userEnv" "MAXSCALE_USER" "passEnv" "MAXSCALE_PASSWORD")
   "maxscaleAdminAuth" (dict "builtin" "juniper" "suffix" "admin-auth" "userEnv" "MAXSCALE_ADMIN_USER" "passEnv" "MAXSCALE_ADMIN_PASSWORD" "reserved" "admin")
 ) .name -}}
-{{- /* Fail only when the old block was configured: --reuse-values carries its 1.10.x defaults. */ -}}
-{{- with get .context.Values.maxscaleConfig "restApiAuth" -}}
-{{- if or .password .existingSecret (ne (toString (.username | default "juniper")) "juniper") -}}
-{{- fail "maxscaleConfig.restApiAuth was renamed to maxscaleConfig.maxscaleAdminAuth; rename the block in your values" -}}
-{{- end -}}
-{{- end -}}
 {{- $path := printf "maxscaleConfig.%s" .name -}}
 {{- $block := index .context.Values.maxscaleConfig .name | default dict -}}
 {{- $rawPassword := get $block "password" -}}
