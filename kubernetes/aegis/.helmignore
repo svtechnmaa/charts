@@ -4,6 +4,8 @@
 .helmignore
 *.orig
 *.bak
+# Regression tests (run from the repository)
+/tests/
 # Local environment values hold credentials. Helm stores every chart file in the
 # package and in each release record, so keep them out (-f still reads them).
 /demo.yaml

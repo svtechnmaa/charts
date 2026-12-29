@@ -362,8 +362,14 @@ ui:
   extraVolumeMounts: []
   extraEnv: []
 
-  # Nginx proxy timeouts for /api upstream
   nginx:
+    # true: port 80 only redirects to HTTPS. false: the full UI and API proxy are
+    # served on both 80 and 443. Set false when X-Portal (or another reverse
+    # proxy) reaches Aegis over an HTTP upstream, where the redirect breaks the
+    # integration. Port 80 is then unencrypted, logins included: keep it internal
+    # (see README.md).
+    forceHttps: true
+    # Proxy timeouts for the /api upstream
     proxyConnectTimeout: "5s"
     proxyReadTimeout: "35s"
     proxySendTimeout: "10s"
@@ -502,6 +508,15 @@ lokiHa:
   # The chart rejects HA identities that collide with standalone/Aegis names.
   nameOverride: loki-ha
 
+# Security exceptions for HA Loki. Kept outside lokiHa, whose keys go to the
+# loki subchart.
+lokiHaSecurity:
+  # true allows plain HTTP to the S3 store: http:// endpoints and `insecure: true`.
+  # Logs then cross the network unencrypted, so use it only for a trusted store
+  # inside the cluster, such as SeaweedFS (see README.md). It never allows
+  # `insecure_skip_verify` or literal credentials.
+  allowInsecureS3: false
+
 # NetworkPolicies for Loki, which has no authentication. Standalone Loki and the
 # HA Gateway admit this release's Core/Agent pods plus the operator sources
 # below; every other HA component admits only HA peers (incl. memberlist 7946).
@@ -513,6 +528,8 @@ lokiNetworkPolicy:
   # as NetworkPolicy `from` peers, e.g.
   # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
   #   podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
+  # Each entry must be scoped: a selector with matchLabels or an In expression,
+  # or an ipBlock of at least /8 (IPv4) or /32 (IPv6). See README.md for limits.
   operatorPeers: []
 
 # ---------------------------------------------------------------------------

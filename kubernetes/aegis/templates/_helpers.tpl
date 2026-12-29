@@ -147,12 +147,37 @@ Standalone Service exposure is limited to ClusterIP in values.schema.json.
 {{- fail "lokiNetworkPolicy.enabled must be true with lokiHa or standalone loki: Loki has no authentication and relies on NetworkPolicy isolation (add other clients to lokiNetworkPolicy.operatorPeers)" -}}
 {{- end -}}
 {{- range $peer := ($policy.operatorPeers | default list) -}}
-{{- $cidr := toString ((($peer.ipBlock | default dict).cidr) | default "") -}}
-{{- $nsSel := $peer.namespaceSelector -}}
-{{- $catchAllNs := and (kindIs "map" $nsSel) (not $nsSel.matchLabels) (not $nsSel.matchExpressions) (not $peer.podSelector) -}}
-{{- if or (hasSuffix "/0" $cidr) $catchAllNs -}}
-{{- fail (printf "lokiNetworkPolicy.operatorPeers entry %v admits every source: scope it to specific namespaces/pods or a narrow CIDR" $peer) -}}
+{{- if not (include "aegis.loki.peerIsScoped" $peer) -}}
+{{- fail (printf "lokiNetworkPolicy.operatorPeers entry %v is too broad: use a namespaceSelector or podSelector with matchLabels or an In expression, or an ipBlock.cidr of at least /8 (IPv4) or /32 (IPv6)" $peer) -}}
 {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+"true" when one NetworkPolicy peer is scoped, else empty. An ipBlock needs a
+minimum prefix length. Otherwise at least one selector must name what it
+selects: matchLabels or an In expression. Empty selectors and Exists, NotIn or
+DoesNotExist alone match (nearly) everything. Entries are checked one by one,
+so several narrow ones can still add up to a wide range.
+*/}}
+{{- define "aegis.loki.peerIsScoped" -}}
+{{- if .ipBlock -}}
+{{- $cidr := toString (.ipBlock.cidr | default "") -}}
+{{- /* IPv6 ranges that embed all of IPv4 behind a long prefix: ::/n, ::ffff:0:0/96, 64:ff9b::/96 (NAT64). */ -}}
+{{- if and (regexMatch "^[0-9a-fA-F:.]+/(0|[1-9][0-9]*)$" $cidr) (not (regexMatch "^((0{0,4}:){2}|0{0,2}64:[fF]{2}9[bB]:)" $cidr)) -}}
+{{- if ge (int (regexFind "[0-9]+$" $cidr)) (ternary 32 8 (contains ":" $cidr)) -}}true{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- $scoped := false -}}
+{{- range $selector := list .namespaceSelector .podSelector -}}
+{{- if kindIs "map" $selector -}}
+{{- if $selector.matchLabels -}}{{- $scoped = true -}}{{- end -}}
+{{- range $selector.matchExpressions -}}
+{{- if and (eq (toString .operator) "In") .values -}}{{- $scoped = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $scoped -}}true{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -172,9 +197,32 @@ to; a null value counts as unset. Pass {"component": name, "values": map}.
 {{- end -}}
 {{- end -}}
 {{- $legacy := $c.maxUnavailable -}}
-{{- $want := ternary "maxUnavailable" "minAvailable" (has .component (list "ingester" "distributor" "compactor")) -}}
+{{- $want := ternary "maxUnavailable" "minAvailable" (has .component (list "ingester" "distributor" "queryScheduler" "compactor")) -}}
 {{- if or (not (eq (toString $pdb.enabled) "true" "<nil>")) (ne (len $set) 1) (ne (get $set $want) "1") (and (not (kindIs "invalid" $legacy)) (or (ne $want "maxUnavailable") (ne (toString $legacy) "1"))) -}}
 {{- fail (printf "lokiHa.%s.podDisruptionBudget must be enabled and exactly {%s: 1} (and the deprecated %s.maxUnavailable must be null%s)" .component $want .component (ternary " or 1" "" (eq $want "maxUnavailable"))) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Collect every map that holds S3 settings in the parsed Loki config into "out"
+(config path -> map): each `s3` or `aws` map at any depth (common, ruler,
+ruler_storage, storage_config, object_store, named_stores, ...) and the maps
+nested in it (http_config, http, named stores, dynamodb).
+A top-level `s3`/`aws` that is not a map is invalid in Loki and would skip the
+checks, so it fails here. Inside a block, `s3` is Loki's URL setting.
+Pass {"node": map, "path": "", "inS3": false, "out": dict}.
+*/}}
+{{- define "aegis.lokiHa.collectS3Blocks" -}}
+{{- range $key, $child := .node -}}
+{{- $path := trimPrefix "." (printf "%s.%s" $.path $key) -}}
+{{- $inS3 := or $.inS3 (has $key (list "s3" "aws")) -}}
+{{- if and $inS3 (not $.inS3) $child (not (kindIs "map" $child)) -}}
+{{- fail (printf "lokiHa effective config %s must be a map of S3 settings" $path) -}}
+{{- end -}}
+{{- if kindIs "map" $child -}}
+{{- if $inS3 -}}{{- $_ := set $.out $path $child -}}{{- end -}}
+{{- include "aegis.lokiHa.collectS3Blocks" (dict "node" $child "path" $path "inS3" $inS3 "out" $.out) -}}
+{{- end -}}
 {{- end -}}
 {{- end }}
 
@@ -195,11 +243,16 @@ helper validates what the subchart will actually render:
 {{- $lv := $sv.loki | default dict -}}
 {{- $cfg := include "loki.calculatedConfig" $sub | fromYaml -}}
 {{- if hasKey $cfg "Error" -}}
-{{- fail (printf "lokiHa generated Loki config is not valid YAML: %s" $cfg.Error) -}}
+{{- fail (printf "lokiHa generated Loki config is not valid YAML (%s; details hidden, they can contain credentials)" (regexFind "line [0-9]+" (toString $cfg.Error) | default "unknown line")) -}}
 {{- end -}}
 {{- /* The validated config must be the one the pods load, and nothing may override it at runtime. */ -}}
 {{- if ne (toString $lv.configObjectName) (toString $lv.generatedConfigObjectName) -}}
 {{- fail "lokiHa.loki.configObjectName must equal generatedConfigObjectName: pods must mount the chart-generated (validated) Loki config, not an external object" -}}
+{{- end -}}
+{{- /* The release-scoped name keeps releases in one namespace apart. It equals the resource prefix,
+       which aegis.lokiHa.validate checks against every Aegis resource name. */ -}}
+{{- if ne (tpl (toString $lv.generatedConfigObjectName) $sub) (include "loki.fullname" $sub) -}}
+{{- fail (printf "lokiHa.loki.generatedConfigObjectName and configObjectName must be '{{ include \"loki.fullname\" . }}' (%s), as in values-ha.yaml: any other name can collide with another release or chart resource" (include "loki.fullname" $sub)) -}}
 {{- end -}}
 {{- if $lv.runtimeConfig -}}
 {{- fail "lokiHa.loki.runtimeConfig must be empty: per-tenant runtime overrides bypass the validated limits and retention (set limits in loki.structuredConfig.limits_config)" -}}
@@ -212,7 +265,7 @@ helper validates what the subchart will actually render:
 {{- range $arg := $args -}}
 {{- $a := toString $arg -}}
 {{- if not (or (eq $a "-config.expand-env=true") (hasPrefix "-log.level=" $a) (hasPrefix "-log.format=" $a)) -}}
-{{- fail (printf "lokiHa.%s.extraArgs entry %q is not allowed: command-line flags override the validated config (allowed: -config.expand-env=true, -log.level=, -log.format=)" $key $a) -}}
+{{- fail (printf "lokiHa.%s.extraArgs entry %q is not allowed: command-line flags override the validated config (allowed: -config.expand-env=true, -log.level=, -log.format=)" $key (regexFind "^-[^=\\s]*" $a | default "<value hidden>")) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -236,15 +289,19 @@ helper validates what the subchart will actually render:
 {{- if hasKey $sconf "filesystem" -}}
 {{- fail "lokiHa effective config storage_config.filesystem must not be set: filesystem storage cannot be shared by HA replicas" -}}
 {{- end -}}
-{{- /* Every S3 block Loki reads: TLS on, credentials only as ${ENV} placeholders, none in URLs. */ -}}
-{{- $s3blocks := dict "common.storage.s3" ($cstore.s3 | default dict) -}}
-{{- if hasKey $sconf "aws" -}}{{- $_ := set $s3blocks "storage_config.aws" ($sconf.aws | default dict) -}}{{- end -}}
+{{- /* Every S3 block Loki reads: TLS on (plain HTTP only with lokiHaSecurity.allowInsecureS3,
+       which never allows skipping certificate verification), credentials only as ${ENV} placeholders, none in URLs.
+       Messages name the setting only, never its value. */ -}}
+{{- $allowInsecureS3 := eq (toString (.Values.lokiHaSecurity | default dict).allowInsecureS3) "true" -}}
+{{- $s3blocks := dict -}}
+{{- $credentialEnv := list -}}
+{{- include "aegis.lokiHa.collectS3Blocks" (dict "node" $cfg "path" "" "inS3" false "out" $s3blocks) -}}
 {{- range $path, $blk := $s3blocks -}}
-{{- if $blk.insecure -}}
-{{- fail (printf "lokiHa effective config %s.insecure must be false: S3 traffic requires verified TLS" $path) -}}
+{{- if $blk.insecure_skip_verify -}}
+{{- fail (printf "lokiHa effective config %s.insecure_skip_verify must be false: S3 traffic requires verified TLS (mount a private CA if needed)" $path) -}}
 {{- end -}}
-{{- if (($blk.http_config | default dict).insecure_skip_verify) -}}
-{{- fail (printf "lokiHa effective config %s.http_config.insecure_skip_verify must be false: S3 certificates must be verified (mount a private CA instead)" $path) -}}
+{{- if and $blk.insecure (not $allowInsecureS3) -}}
+{{- fail (printf "lokiHa effective config %s.insecure must be false: S3 traffic requires verified TLS (for a trusted in-cluster HTTP store, set lokiHaSecurity.allowInsecureS3=true)" $path) -}}
 {{- end -}}
 {{- range $key := list "access_key_id" "secret_access_key" "session_token" -}}
 {{- $val := toString (index $blk $key | default "") -}}
@@ -253,10 +310,27 @@ helper validates what the subchart will actually render:
 {{- if and $val (not (regexMatch "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$" $val)) -}}
 {{- fail (printf "lokiHa effective config %s.%s must be exactly one ${ENV_NAME} placeholder sourced from a Secret, never a literal credential" $path $key) -}}
 {{- end -}}
+{{- if $val -}}{{- $credentialEnv = append $credentialEnv (trimAll "${}" $val) -}}{{- end -}}
 {{- end -}}
-{{- range $key := list "s3" "endpoint" -}}
-{{- if contains "@" (toString (index $blk $key | default "")) -}}
+{{- range $key := list "s3" "endpoint" "sts_endpoint" "dynamodb_url" -}}
+{{- $val := toString (index $blk $key | default "") -}}
+{{- if contains "@" $val -}}
 {{- fail (printf "lokiHa effective config %s.%s must not embed credentials (user:secret@host); use the ${ENV} placeholders" $path $key) -}}
+{{- end -}}
+{{- /* The opt-in covers the S3 API only, not STS or DynamoDB. */ -}}
+{{- $isS3Api := has $key (list "s3" "endpoint") -}}
+{{- if and (contains "http://" (lower $val)) (not (and $allowInsecureS3 $isS3Api)) -}}
+{{- fail (printf "lokiHa effective config %s.%s must not use http://: S3 traffic requires verified TLS%s" $path $key (ternary " (for a trusted in-cluster HTTP store, set lokiHaSecurity.allowInsecureS3=true)" "" $isS3Api)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The variables behind those placeholders must not be literals either; $(NAME) refers to another variable. */ -}}
+{{- range $key, $c := $sv -}}
+{{- if and (kindIs "map" $c) (kindIs "slice" $c.extraEnv) -}}
+{{- range $env := $c.extraEnv -}}
+{{- if and (has $env.name $credentialEnv) $env.value (not (regexMatch "^\\$\\([A-Za-z_][A-Za-z0-9_]*\\)$" (toString $env.value))) -}}
+{{- fail (printf "lokiHa.%s.extraEnv %s must come from a Secret (valueFrom.secretKeyRef or defaults.extraEnvFrom), never a literal credential" $key $env.name) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -274,8 +348,12 @@ helper validates what the subchart will actually render:
        value is checked literally. */ -}}
 {{- $allowedEnv := 0 -}}
 {{- range $path, $blk := $s3blocks -}}
-{{- range $key := list "access_key_id" "secret_access_key" "session_token" "endpoint" "region" "bucketnames" "s3" -}}
-{{- $allowedEnv = add $allowedEnv (len (regexFindAll "\\$\\{[^}]*\\}" (toString (index $blk $key | default "")) -1)) -}}
+{{- range $key := list "access_key_id" "secret_access_key" "session_token" "endpoint" "region" "bucketnames" "bucket_name" "s3" -}}
+{{- $val := index $blk $key -}}
+{{- /* A nested map is a block of its own, counted there. */ -}}
+{{- if kindIs "string" $val -}}
+{{- $allowedEnv = add $allowedEnv (len (regexFindAll "\\$\\{[^}]*\\}" $val -1)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $allEnv := len (regexFindAll "\\$\\{[^}]*\\}" (toJson $cfg) -1) -}}
@@ -373,6 +451,11 @@ helper validates what the subchart will actually render:
        ordinal at a time); its `strategy` value is not used for StatefulSets. */ -}}
 {{- if lt (int ($ing.terminationGracePeriodSeconds | default 0)) 300 -}}
 {{- fail "lokiHa.ingester.terminationGracePeriodSeconds must be >= 300 so the WAL flushes on shutdown" -}}
+{{- end -}}
+{{- /* The unauthenticated Gateway must keep blocking admin endpoints when its nginx config is overridden. */ -}}
+{{- $nginx := tpl (toString $sv.gateway.nginxConfig.file) $sub -}}
+{{- if not (and (contains "map $uri $aegis_loki_admin {" $nginx) (contains "if ($aegis_loki_admin) {" $nginx)) -}}
+{{- fail "lokiHa.gateway.nginxConfig must keep the admin endpoint restriction: copy the $aegis_loki_admin map (httpSnippet) and check (serverSnippet) from the chart's current values-ha.yaml into your override" -}}
 {{- end -}}
 {{- /* Extra mounts must not shadow Loki's state (/var/loki: WAL, TSDB, compactor) or config (/etc/loki). */ -}}
 {{- $mountSources := dict "global" (($sv.global | default dict).extraVolumeMounts | default list) "defaults" (($sv.defaults | default dict).extraVolumeMounts | default list) -}}

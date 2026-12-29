@@ -35,6 +35,15 @@
       "type": "object",
       "properties": {"enabled": {"type": "boolean"}}
     },
+    "lokiHaSecurity": {
+      "type": "object",
+      "properties": {
+        "allowInsecureS3": {
+          "type": "boolean",
+          "description": "Allow plain HTTP S3 endpoints for HA Loki. Does not allow skipping TLS certificate verification."
+        }
+      }
+    },
     "lokiNetworkPolicy": {
       "type": "object",
       "properties": {"enabled": {"type": "boolean"}}
@@ -87,6 +96,15 @@
           "description": "UI base path must start and end with a slash. Examples: /, /aegis/, /portal/aegis/."
         },
         "portalThemeDelegation": {"type": "boolean"},
+        "nginx": {
+          "type": "object",
+          "properties": {
+            "forceHttps": {
+              "type": "boolean",
+              "description": "true: HTTP redirects to HTTPS. false: the UI and API proxy are served on both HTTP and HTTPS."
+            }
+          }
+        },
         "tls": {
           "type": "object",
           "properties": {"existingSecret": {"type": "string"}}

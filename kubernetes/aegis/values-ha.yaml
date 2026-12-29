@@ -53,6 +53,14 @@ lokiHa:
   loki:
     # Unchanged single-tenant transport: Core/Agent send no X-Scope-OrgID.
     auth_enabled: false
+    # Pull through mirror.gcr.io like standalone Loki. For a private registry set
+    # this and gateway.image.registry, or global.imageRegistry for both.
+    image:
+      registry: mirror.gcr.io
+    # Release-scoped ConfigMap name (the upstream default `loki-ha` is the same
+    # for every release). Both must stay equal; the chart rejects other names.
+    generatedConfigObjectName: '{{ include "loki.fullname" . }}'
+    configObjectName: '{{ include "loki.fullname" . }}'
     commonConfig:
       replication_factor: 3
     schemaConfig:
@@ -78,7 +86,8 @@ lokiHa:
         accessKeyId: "${AWS_ACCESS_KEY_ID}"
         secretAccessKey: "${AWS_SECRET_ACCESS_KEY}"
         s3ForcePathStyle: true
-        insecure: false        # verified TLS; mount a private CA via defaults.extraVolumes if needed
+        insecure: false        # verified TLS; mount a private CA via defaults.extraVolumes if needed.
+                               # Plain HTTP needs lokiHaSecurity.allowInsecureS3 (README.md)
     # Deep-merged into the generated Loki config (stable across chart versions).
     structuredConfig:
       memberlist:
@@ -183,11 +192,13 @@ lokiHa:
 
   queryScheduler:
     replicas: 2
-    maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
+    # maxUnavailable, not minAvailable: loki 19.0.3 already defaults the
+    # deprecated queryScheduler.maxUnavailable to 1, and Helm versions such as
+    # 3.16 cannot delete that default with null, so both fields would render.
     podDisruptionBudget:
       enabled: true
-      minAvailable: 1
-      maxUnavailable: null   # null deletes any upstream default (one field per PDB)
+      maxUnavailable: 1
+      minAvailable: null
     resources:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {cpu: 500m, memory: 512Mi}
@@ -211,6 +222,8 @@ lokiHa:
   gateway:
     enabled: true
     replicas: 2
+    image:
+      registry: mirror.gcr.io
     autoscaling:
       enabled: false
     maxUnavailable: null     # deprecated component-level PDB field; podDisruptionBudget wins
@@ -236,7 +249,23 @@ lokiHa:
         map $host $aegis_ready_backend {
           default "http://{{ include "loki.fullname" . }}-query-frontend.{{ include "loki.namespace" . }}.svc.{{ .Values.global.clusterDomain }}:{{ .Values.loki.server.http_listen_port }}";
         }
+        # Admin endpoints that Core, Agent and Grafana queries never need
+        # (flush/shutdown, config, rings, UI, log deletion, rules). $uri is the
+        # decoded, normalized path. Matching here instead of adding locations
+        # avoids duplicating the ones loki 19.0.3 already defines.
+        map $uri $aegis_loki_admin {
+          default 0;
+          ~^/(flush|config|memberlist|ring|ui|ingester)(/|$) 1;
+          ~^/(distributor|compactor|indexgateway|scheduler|ruler)/ring(/|$) 1;
+          ~^/(api/prom|loki/api/v1|prometheus/api/v1)/(rules|alerts|delete|cache)(/|$) 1;
+        }
+      # Overriding httpSnippet or serverSnippet replaces these defaults: keep
+      # the /ready route and the admin restriction (rendering fails without it).
       serverSnippet: |
+        # Server-level check: runs before nginx selects a location.
+        if ($aegis_loki_admin) {
+          return 403;
+        }
         location = /ready {
           proxy_pass $aegis_ready_backend/ready;
           proxy_intercept_errors off;
