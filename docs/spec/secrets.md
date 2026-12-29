@@ -4,7 +4,7 @@ title: "Secrets in charts"
 description: "Which chart may create a password, token or key, the values keys every chart offers for it, and how to add one without a second generator."
 tags: [secrets, passwords, tokens, helm, maxscale]
 status: draft
-generated: { by: "claude-code/opus", at: "2026-12-29T03:00:00Z" }
+generated: { by: "claude-code/opus", at: "2026-12-29T08:00:00Z" }
 sources:
   - id: secrets-tpl
     resource: https://github.com/svtechnmaa/charts/blob/main/kubernetes/common/templates/_secrets.tpl
@@ -335,9 +335,9 @@ For cases 1 and 2, and for the stack in case 4:
 |---|---|---|
 | New chart | `common.secrets.passwords.manage`, `length` 32 | the render fails |
 | Installed chart, value already in use | the same, in a **new** Secret | the render fails until someone supplies the current value. This is intended |
-| Installed chart, new value, and the service reads it from the Secret at **every** start | the lookup of `git-http` | a new value is generated. That is safe, because the service takes it over |
+| Installed chart, new value, and the service reads it from the Secret at **every** start | the lookup of `git-http` | a new value is generated. That is safe, because the service takes it over. Then restart the charts that borrow it (case 2), because they still have the old value |
 | Installed chart, new value, and the service stores it at the first start | `common.secrets.passwords.manage` in a new Secret | the render fails. Create the Secret by hand before the first upgrade |
-| Key with a fixed format, such as a Fernet key | the lookup of `netforge-be` | a new key is generated. Data that the old key encrypted is lost, so back up the Secret |
+| Key with a fixed format, such as a Fernet key | the lookup of `netforge-be` | a new key is generated. Data that the old key encrypted is lost, so back up the Secret, and restore it before the upgrade |
 | Case 4, in a stack | the helper of the stack, with its two additions (see `stacked_charts`) | the render fails |
 
 The lookup of `git-http` is in `kubernetes/git-http/templates/secret.yaml`:

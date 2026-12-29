@@ -13,7 +13,7 @@ No change is in progress.
 # Lifecycle
 
 1. Copy `_template/` to `<YYYY-MM-DD-slug>/`. Replace every `TODO`. In `generated`, put your tool and the current UTC time.
-2. List the folder under "Changes" above, in place of "No change is in progress."
+2. List the folder under "Changes" above, in place of "No change is in progress." Commit the folder, so that the PR keeps a record of it.
 3. Work from the files. They are briefs: a spec or an Accepted decision wins over them.
 4. Before the merge, in the same PR, do the "Close" list in `tasks.md` (for several PRs, see [special cases](#special-cases)). It moves lasting facts into the docs and deletes the folder.
 

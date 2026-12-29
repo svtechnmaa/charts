@@ -4,7 +4,7 @@ title: "Chart versions and releases"
 description: "How a merge to main sets chart versions, publishes packages and pins them in the stacks."
 tags: [release, ci, versioning]
 status: draft
-generated: { by: "claude-code/opus", at: "2026-12-24T10:32:22Z" }
+generated: { by: "claude-code/opus", at: "2026-12-29T08:00:00Z" }
 sources:
   - id: main-yml
     resource: https://github.com/svtechnmaa/charts/blob/main/.github/workflows/main.yml
@@ -121,7 +121,7 @@ A chart is released when a commit after your merge adds its package:
 
 ```bash
 git fetch origin
-git log --oneline <merge-commit>..origin/main -- 'artifacthub/<chart>-[0-9]*.tgz'
+git log --oneline --diff-filter=A <merge-commit>..origin/main -- 'artifacthub/<chart>-[0-9]*.tgz'
 ```
 
 A line means released. No output means not released: wait for the run of your merge to finish, then use the table. Two other checks give false results:

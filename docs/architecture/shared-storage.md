@@ -4,7 +4,7 @@ title: "Shared storage"
 description: "How stacks declare shared volumes and which chart creates the PVs and PVCs."
 tags: [storage, pv, shared-volume, syncthing]
 status: draft
-generated: { by: "claude-code/opus", at: "2026-12-24T10:25:45Z" }
+generated: { by: "claude-code/opus", at: "2026-12-29T08:00:00Z" }
 sources:
   - id: sv-pvc
     resource: https://github.com/svtechnmaa/charts/blob/main/kubernetes/shared-volume/templates/pvc.yaml
@@ -38,8 +38,10 @@ Do not add a template to the older chart `host-path-pv`. `shared-volume` creates
 
 # Add a volume
 
+The stack must include the chart `shared-volume` and set `global.sharedVolume.enabled: true`. Otherwise no claim is created and the consumers mount nothing.
+
 1. Add an [entry](#entry-fields) to `global.sharedPersistenceVolume` in the stack. For hostPath, set `folderName`.
-2. If several nodes share a hostPath folder, add the folder to the `LIST_FOLDER` value of `syncthing` in the stack. hostPath data exists on one node only, and `syncthing` copies the listed folders between nodes.[^sync-val]
+2. If several nodes share a hostPath folder, add the folder to the `LIST_FOLDER` value of `syncthing` in the stack. hostPath data exists on one node only, and `syncthing` copies the listed folders between nodes.[^sync-val] End `global.basePath` with a slash, as the stacks do: `syncthing` joins it to the namespace without one, so it would copy another folder.
 3. In the consumer chart, loop over the list for both `volumeMounts` and `volumes`. Copy the two blocks from an existing chart such as `topology-app`.
 4. Optional: add the entry to the default list in `kubernetes/shared-volume/values.yaml`.[^sv-val] Only a stack that sets no list of its own uses it, because Helm replaces a list as a whole.
 

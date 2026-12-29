@@ -4,7 +4,7 @@ title: "shared-volume creates the persistent volumes"
 description: "The shared-volume chart creates PVs from the stack list, and host-path-pv gets no new templates."
 tags: [storage, shared-volume]
 status: draft
-generated: { by: "claude-code/opus", at: "2026-12-24T04:30:32Z" }
+generated: { by: "claude-code/opus", at: "2026-12-29T08:00:00Z" }
 sources:
   - id: pr-64
     resource: https://github.com/svtechnmaa/charts/pull/64
@@ -34,7 +34,7 @@ Not known: no PR says that `host-path-pv` is retired. The owner must confirm it,
 
 ## Decision
 
-New shared volumes are declared only in `global.sharedPersistenceVolume`. `shared-volume` creates the hostPath PV when the entry has a `folderName`.[^sv-hp] Do not add templates to `host-path-pv`.
+New shared volumes are declared only in `global.sharedPersistenceVolume`. `shared-volume` creates the hostPath PV when the entry has a `folderName`, its class is not `seaweedfs-storage`, and `global.hostPathPV.enabled` is true.[^sv-hp] Do not add templates to `host-path-pv`.
 
 The steps are in [add a volume](../architecture/shared-storage.md#add-a-volume).
 
