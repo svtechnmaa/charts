@@ -41,10 +41,10 @@ maxscaleConfig:
     password: ""
     existingSecret: ""
     existingSecretPasswordKey: MAXSCALE_PASSWORD
-  # MaxScale REST API administrator (port 8989), not a database account:
-  # creates monitors, services, listeners and servers, and manages runtime
-  # configuration.
-  restApiAuth:
+  # MaxScale administrator, not a MariaDB account: the startup scripts use it
+  # with the REST API (port 8989) to create monitors, services, listeners and
+  # servers.
+  maxscaleAdminAuth:
     username: juniper # Must not be "admin".
     # Empty: use the image's built-in password; never generated. Ignored if
     # existingSecret is set.

@@ -81,7 +81,7 @@ spec:
             - name: MONITOR_USER
               value: {{ tpl .Values.maxscaleConfig.auth.username . | required "maxscaleConfig.auth.username is required" | quote }}
             {{- include "maxscale.passwordEnv" (dict "env" "MONITOR_PASSWORD" "context" .) | nindent 12 }}
-            {{- range $account := list "maxscaleUserAuth" "restApiAuth" }}
+            {{- range $account := list "maxscaleUserAuth" "maxscaleAdminAuth" }}
             {{- with include "maxscale.optionalAccount" (dict "name" $account "context" $) | fromJson }}
             - name: {{ .userEnv }}
               value: {{ .username | quote }}
