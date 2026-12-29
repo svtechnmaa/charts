@@ -261,7 +261,7 @@ The name is `auth_<application>_<username>`:
 
 There is one form everywhere. Inside one namespace this is enough, because the namespace separates the stacks. On a service that several stacks share, such as one external MariaDB, each stack must use another `<username>`: `auth_grafana_userA` for one Grafana, `auth_grafana_userB` for the other.
 
-Proposed tip, not a rule: choose a `<username>` that says who and what, such as `teama_readonly` in `auth_grafana_teama_readonly`. It is easier to read than `userA`, and it is unique by itself. Endings that say what: `admin`, `app` (reads and writes its own data), `readonly`, `monitor`, `service`.
+Proposed tip, not a rule: choose a `<username>` that says who and what, such as `nmaa_readonly` in `auth_grafana_nmaa_readonly`. It is easier to read than `userA`, and it is unique by itself. Endings that say what: `admin`, `app` (reads and writes its own data), `readonly`, `monitor`, `service`.
 
 Example: two stacks each have a Grafana, with one login that writes and one that only reads. The entry in the values and the key in the Secret have the same name as the username.
 
@@ -274,7 +274,7 @@ Names that do not follow the pattern:
 
 - a Kubernetes Secret object uses hyphens, because underscores are not allowed there;
 - an environment variable keeps the name that the application reads;
-- accounts that the software itself creates, such as the superuser of a database;
+- built-in accounts: `root`, `mariabackup`, `elastic`, and the default administrator of the MaxScale REST API;
 - names at an outside issuer. The pattern then names only our entry and the Secret key;
 - Secrets of a Kubernetes type: image pull, TLS, basic auth;
 - keys that a chart fixes, as in `influxdb`, `mariadb-galera`, `git-http` and `freeradius`;
@@ -307,11 +307,11 @@ The `common` chart has four helpers. The vendored versions 1.4.3 and 1.5.3 are i
 
 The `maxscale` chart has three account blocks under `maxscaleConfig`. Each has the four keys of the password form.
 
-| Block | Database user? | Used for | Environment variables |
-|---|---|---|---|
-| `auth` | yes | watches the database nodes and runs failover; also the init container `wait-for-mariadb` | `MONITOR_USER`, `MONITOR_PASSWORD` |
-| `maxscaleUserAuth` | yes | reads accounts and grants, so that MaxScale can check client logins | `MAXSCALE_USER`, `MAXSCALE_PASSWORD` |
-| `restApiAuth` | no | administrator of the REST API | `MAXSCALE_ADMIN_USER`, `MAXSCALE_ADMIN_PASSWORD` |
+| Block | Default username | Database user? | Used for | Environment variables |
+|---|---|---|---|---|
+| `auth` | `maxscale_monitor` | yes | watches the database nodes and runs failover; also the init container `wait-for-mariadb` | `MONITOR_USER`, `MONITOR_PASSWORD` |
+| `maxscaleUserAuth` | `maxscale` | yes | reads accounts and grants, so that MaxScale can check client logins | `MAXSCALE_USER`, `MAXSCALE_PASSWORD` |
+| `restApiAuth` | `juniper` | no | administrator of the REST API | `MAXSCALE_ADMIN_USER`, `MAXSCALE_ADMIN_PASSWORD` |
 
 | Setting | `auth` | `maxscaleUserAuth` and `restApiAuth` |
 |---|---|---|
@@ -322,7 +322,7 @@ The `maxscale` chart has three account blocks under `maxscaleConfig`. Each has t
 **Exception to Rules 5 and 6.** Both database accounts are case 4, but the chart renders without an error when `password` and `existingSecret` are empty. This keeps the default render of older stacks unchanged. The login then does not match the database, or is not under the control of the stack. So in a stack, always set `existingSecret` for `auth` and `maxscaleUserAuth`. The database must hold the same two passwords.
 
 - An empty value inside that Secret counts as not set, so check that the value is there.
-- The two newer blocks fail the render when a setting would be ignored: a password that is not a string, a missing username or key, a new username without a password, or a REST API username that the image reserves.[^mx-tpl]
+- The two newer blocks fail the render when a setting would be ignored: a password that is not a string, a missing username or key, a new username without a password, or `admin` as the REST API username.[^mx-tpl]
 - Use letters and digits only. The image does not support other characters in these passwords ([PR 180](https://github.com/svtechnmaa/charts/pull/180)).
 
 # How to
@@ -417,8 +417,8 @@ This table has only decisions about charts. The spec `docs/spec/secrets.md` in `
 | Decision | Why | Status | Date |
 |---|---|---|---|
 | A chart reads the same environment variables, from the same Secret keys, with a database inside and outside the cluster. The Secret name, the server and the database name may differ. | One template for both modes. | Accepted by the owner | 2026-12-24 |
-| The usernames of the two MaxScale database accounts stay the same everywhere. | Existing databases use them. | Superseded by the next row | 2026-12-23 |
-| Every credential is named at least `auth_<application>_<username>`, with one credential per permission level. The older MaxScale usernames stay only as the defaults of the chart, on running installs until they are migrated, and in the cases that `SVTECH-installation-automation` lists. | One application may need several credentials with different permissions. | Accepted by the owner | 2026-12-24 |
+| The database usernames stay `maxscale_monitor` and `maxscale` everywhere. | Existing databases use them. | Superseded by the next row | 2026-12-23 |
+| Every credential is named at least `auth_<application>_<username>`, with one credential per permission level. `maxscale_monitor` and `maxscale` stay only as the defaults of the chart, on running installs until they are migrated, and in the cases that `SVTECH-installation-automation` lists. | One application may need several credentials with different permissions. | Accepted by the owner | 2026-12-24 |
 | There is one form of the name. The stack is not a separate part of it. On a service that stacks share, each stack uses another `<username>`, such as `auth_grafana_userA` and `auth_grafana_userB`. This replaces earlier proposals to add the stack to the name. | The namespace already separates the stacks. | Accepted by the owner | 2026-12-24 |
 | `maxscaleConfig.auth` is never renamed. | Stacks already use this released key. | Accepted by the owner | 2026-12-23 |
 | The chart never generates the passwords of `maxscaleUserAuth` and `restApiAuth`. | The database user is created elsewhere, so a generated password would not match. | Accepted by the owner | 2026-12-23 |

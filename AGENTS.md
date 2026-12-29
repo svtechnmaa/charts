@@ -6,7 +6,7 @@ A **stack** is an umbrella chart in the repo `stacked_charts` that installs seve
 
 ## Safety
 
-- This repo and its Pages site are **public**. Never write a customer name, a real IP or hostname, a real username, a password, a token, or internal detail of a private repo in code, docs, commits or PR text.
+- This repo and its Pages site are **public**. Never write a customer name, a real IP or hostname, a password, a token, or internal detail of a private repo in code, docs, commits or PR text.
 - Ask which kubeconfig and namespace to use before you touch a cluster. Do not use the current context. Do not delete resources without confirmation.
 - CI creates test VMs when a PR for a chart of a [tested stack](docs/architecture/cross-repo-delivery.md#what-ci-tests) is opened, gets a push or is merged (`main.yml` also runs on a push to `main`, and a merge releases the chart into every stack that uses it), and in every [manual run](docs/architecture/cross-repo-delivery.md#test-with-sibling-branches). A request to open, push to or merge that PR covers its CI VMs: tell the user that VMs will be created. Without such a request, ask first. A manual `gh workflow run` still needs its own yes. Push once, when the work is ready.
 

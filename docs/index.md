@@ -37,7 +37,7 @@ description: Specs, architecture and decisions for the svtechnmaa/charts Helm re
 ## Any Markdown file, a chart README included
 
 - **Never write a brace-percent tag or a double-brace expression.** Pages runs the Liquid template language on Markdown. The tag fails the Pages build, which also blocks new chart versions. The expression disappears from the page, so name the helper instead.
-- This repo is public. Leave out customer names, real addresses, real usernames, passwords, tokens and detail of private repos.
+- This repo is public. Leave out customer names, real addresses, passwords, tokens and detail of private repos.
 
 A chart README needs nothing more from this section: no frontmatter, no index, no log line, no validator. But an edit to it releases the chart, so follow the rules for a chart change in `AGENTS.md`.
 

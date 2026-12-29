@@ -17,7 +17,7 @@ No change is in progress.
 3. Work from the files. They are briefs: a spec or an Accepted decision wins over them.
 4. Before the merge, in the same PR, do the "Close" list in `tasks.md` (for several PRs, see [special cases](#special-cases)). It moves lasting facts into the docs and deletes the folder.
 
-This repo is public. Do not put customer names, real addresses, real usernames, passwords, tokens or private-repo detail in a change folder.
+This repo is public. Do not put customer names, real addresses, passwords, tokens or private-repo detail in a change folder.
 
 # Special cases
 
