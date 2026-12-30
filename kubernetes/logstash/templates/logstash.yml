@@ -44,8 +44,8 @@ spec:
         image: {{ include "common.images.image" ( dict "imageRoot" .Values.init.image "global" .Values.global) }}
         command: ["sh", "-c", "mkdir -p /var/log/logstash && chown -R 1000:1000 /var/log/logstash"]
         volumeMounts:
-        - name: host-var-log
-          mountPath: /var/log/
+        - name: var-log-file
+          mountPath: /var/log/logstash
       containers:
         - name: logstash
           env:
@@ -93,6 +93,12 @@ spec:
           - mountPath: /etc/logstash/conf.d/fortinet.conf
             name: fortinet
             subPath: fortinet.conf
+          - mountPath: /etc/logstash/conf.d/cisco.conf
+            name: cisco
+            subPath: cisco.conf
+          - mountPath: /etc/logstash/conf.d/physical.conf
+            name: physical
+            subPath: physical.conf
           # patterns and dictionary for junos device log
           - name: logstash-patterns
             mountPath: /etc/logstash/patterns/
@@ -167,19 +173,19 @@ spec:
       - configMap:
           name: fortinet
         name: fortinet
+      - configMap:
+          name: cisco
+        name: cisco
+      - configMap:
+          name: physical
+        name: physical
 
       # config volumes for uploaded log from rundeck flow
       - name: offline-log
         configMap:
           name: offline-log
       - name: var-log-file
-        hostPath:
-          path: /var/log/logstash
-          type: DirectoryOrCreate
-      - name: host-var-log
-        hostPath:
-          path: /var/log
-          type: Directory
+        emptyDir: {}
 
 
 
