@@ -14,6 +14,9 @@ data:
         server {{ include "aegis.resourceName" (list . "-core-svc") }}:{{ .Values.core.service.port }};
         keepalive 16;
     }
+    {{- /* Only an explicit false disables the redirect; a missing value keeps it. */}}
+    {{- $forceHttps := ne (toString .Values.ui.nginx.forceHttps) "false" }}
+    {{- if $forceHttps }}
 
     server {
         listen 80;
@@ -21,8 +24,12 @@ data:
         {{- /* $host carries no port: add ui.service.httpsPort unless it is the default 443. */}}
         return 301 https://$host{{ if ne (int .Values.ui.service.httpsPort) 443 }}:{{ .Values.ui.service.httpsPort }}{{ end }}$request_uri;
     }
+    {{- end }}
 
     server {
+        {{- if not $forceHttps }}
+        listen 80;
+        {{- end }}
         listen 443 ssl;
         server_name _;
         server_tokens off;
