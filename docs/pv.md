@@ -1,3 +1,22 @@
+---
+type: Reference
+title: "Older guide: add a persistent volume"
+description: "Old three-step guide for a new persistent volume; its step 2, a template in host-path-pv, is out of date."
+tags: [storage, pv, shared-volume]
+status: deprecated
+superseded_by: /architecture/shared-storage.md
+generated: { by: "claude-code/sonnet", at: "2026-12-28T09:27:20Z" }
+sources:
+  - resource: https://github.com/svtechnmaa/charts/commit/27ec855e0c1c8bdd466d8b6c2413e622d420571f
+    title: "Commit 27ec855: no-ci: Update README"
+    last_modified: "2024-08-06T16:48:48+07:00"
+  - resource: https://github.com/svtechnmaa/charts/commit/ec32e5fa3935648c768c5f98052ab47a8e2729da
+    title: "Commit ec32e5f: fix: Update URL from moophat to svtechnmaa"
+    last_modified: "2024-09-20T14:54:28+07:00"
+---
+
+This guide is out of date. Read [architecture/shared-storage.md](architecture/shared-storage.md).
+
 ## Add a new persistent volume to a subchart
 
 There are 3 steps to add a new persistent volume to a subchart:
